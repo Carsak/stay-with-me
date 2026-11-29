@@ -278,5 +278,9 @@
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option1": "Suave (60 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option2": "Equilibrado (50 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option3": "Desempenho (40 Hz)",
-    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Mínimo (30 Hz)"
+    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Mínimo (30 Hz)",
+    "Sandbox_StayWithMe_HomeMinSize": "Tamanho mínimo da casa (blocos)",
+    "Sandbox_StayWithMe_HomeMinSize_tooltip": "Largura e altura mínimas permitidas ao selecionar uma casa. Ambos os lados devem ter pelo menos esta quantidade de blocos. Faixa: 2-100. Padrão: 4.",
+    "Sandbox_StayWithMe_HomeMaxSize": "Tamanho máximo da casa (blocos)",
+    "Sandbox_StayWithMe_HomeMaxSize_tooltip": "Largura e altura máximas permitidas ao selecionar uma casa. Ambos os lados devem ter no máximo esta quantidade de blocos. Faixa: 20-100. Padrão: 50. Valores abaixo do tamanho mínimo são elevados até ele."
 }

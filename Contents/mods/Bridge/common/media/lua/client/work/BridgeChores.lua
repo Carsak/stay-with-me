@@ -14,6 +14,7 @@ local TTL_DOOR_EMPTY_MS = 5 * 1000
 local DECISION_GAP = 1 * FLOOR
 local IDLE_GAP = 75 * FLOOR
 local ROAM_DWELL = 25 * FLOOR
+local ROAM_SCENE_DWELL = 5 * FLOOR
 local SIT_DWELL = 120 * FLOOR
 local RESUME_HOME_DELAY = 7 * FLOOR
 local STUCK = 120 * FLOOR
@@ -1292,12 +1293,110 @@ local function bathTarget(body, h)
     return nil
 end
 
+local ROAM_ANCHOR_NAMES = {
+    kitchen = { "counter", "stove", "oven", "fridge", "freezer" },
+    shelf = { "shelf", "dresser", "desk", "table" },
+}
+
+local function roamAnchorKind(o)
+    if o == nil then return nil end
+    if instanceof ~= nil and instanceof(o, "IsoWindow") then return "window" end
+    if BridgeDoors ~= nil and type(BridgeDoors.isDoor) == "function" then
+        local door = false
+        pcall(function() door = BridgeDoors.isDoor(o) == true end)
+        if door then return "door" end
+    end
+    local nm = nil
+    pcall(function() nm = o:getName() end)
+    if nm == nil then
+        pcall(function() nm = o:getSprite() and o:getSprite():getName() end)
+    end
+    nm = string.lower(tostring(nm or ""))
+    if nm == "" then return nil end
+    local kinds = { "kitchen", "shelf" }
+    for i = 1, #kinds do
+        local words = ROAM_ANCHOR_NAMES[kinds[i]]
+        for j = 1, #words do
+            if string.find(nm, words[j], 1, true) ~= nil then return kinds[i] end
+        end
+    end
+    return nil
+end
+
+local ROAM_ANCHOR_SCAN = 24
+
+local function roamScanRect(h, z)
+    local w = math.min(h.w, ROAM_ANCHOR_SCAN)
+    local hh = math.min(h.h, ROAM_ANCHOR_SCAN)
+    local x1 = h.x + math.floor((h.w - w) / 2)
+    local y1 = h.y + math.floor((h.h - hh) / 2)
+    return { x1 = x1, y1 = y1, x2 = x1 + w - 1, y2 = y1 + hh - 1, z = z }
+end
+
+local function roamAnchors(h, body)
+    local out = {}
+    if h == nil or body == nil then return out end
+    local z = bodyZ(body)
+    if not floorReachable(h, z, z) then return out end
+    if BridgeWorkSelect == nil or type(BridgeWorkSelect.objectChunk) ~= "function" then return out end
+    if BridgeDoors == nil or type(BridgeDoors.standNear) ~= "function" then return out end
+    local chunk = nil
+    pcall(function() chunk = BridgeWorkSelect.objectChunk(roamScanRect(h, z), 30000) end)
+    if type(chunk) ~= "table" then return out end
+    local now = Bridge.time or 0
+    local seen = {}
+    local standCache = {}
+    local function add(rec, o)
+        local kind = roamAnchorKind(o)
+        if kind == nil then return end
+        local sqKey = rec.x .. ":" .. rec.y .. ":" .. rec.z
+        local stand = standCache[sqKey]
+        if stand == nil then
+            pcall(function() stand = BridgeDoors.standNear(rec.sq, body) end)
+            standCache[sqKey] = stand or false
+        end
+        if stand == nil or stand == false then return end
+        local sx, sy, sz = nil, nil, nil
+        pcall(function() sx, sy, sz = stand:getX(), stand:getY(), stand:getZ() end)
+        if sx == nil or sy == nil then return end
+        sx, sy, sz = math.floor(sx), math.floor(sy), math.floor(sz or z)
+        if not BridgeHome.contains(sx, sy, sz) then return end
+        if Bridge.standSquareOk ~= nil then
+            local ok = false
+            pcall(function() ok = Bridge.standSquareOk(stand) == true end)
+            if not ok then return end
+        end
+        local key = sx .. ":" .. sy .. ":" .. sz
+        if seen[key] then return end
+        local untilT = S.blacklist[key]
+        if untilT ~= nil and untilT > now then return end
+        seen[key] = true
+        out[#out + 1] = { x = sx, y = sy, z = sz, faceX = rec.x + 0.5, faceY = rec.y + 0.5, anchor = kind }
+    end
+    for i = 1, #chunk do
+        local rec = chunk[i]
+        if type(rec) == "table" and rec.sq ~= nil then
+            local objs = rec.objects
+            if type(objs) == "table" then
+                for j = 1, #objs do add(rec, objs[j]) end
+            end
+            if rec.winNorth ~= nil then add(rec, rec.winNorth) end
+            if rec.winSouth ~= nil then add(rec, rec.winSouth) end
+        end
+    end
+    return out
+end
+
 local function pickRoam(body, h)
     local cell = nil
     pcall(function() cell = getCell() end)
     if cell == nil then return nil end
     local z = bodyZ(body)
     if not floorReachable(h, z, z) then return nil end
+    if ZombRand(2) == 0 then
+        local anchors = roamAnchors(h, body)
+        if #anchors > 0 then return anchors[1 + ZombRand(#anchors)] end
+    end
     local bx, by = body:getX(), body:getY()
     local px, py = nil, nil
     local red = BridgeData.owner()
@@ -1755,10 +1854,16 @@ local function startIdle(id, body, h, now, force)
             if bs ~= nil then spot = { x = bs:getX(), y = bs:getY(), z = bs:getZ() } end
         end
         if spot == nil then return false, "no spot" end
+        local opts = { chore = force ~= true, choreRow = "roam" }
+        if spot.anchor ~= nil then
+            opts.choreRow = "roam" .. string.upper(string.sub(spot.anchor, 1, 1)) .. string.sub(spot.anchor, 2)
+            opts.roam = { dwell = true, dwellTicks = ROAM_SCENE_DWELL, faceX = spot.faceX, faceY = spot.faceY }
+            log(string.format("roam anchor=%s stand=%d,%d,%d face=%.1f,%.1f",
+                tostring(spot.anchor), spot.x, spot.y, spot.z, spot.faceX, spot.faceY))
+        end
         local res = nil
         pcall(function()
-            res = BridgeTask.start("roam", { { x = spot.x, y = spot.y, z = spot.z } }, nil,
-                { chore = force ~= true, choreRow = "roam" })
+            res = BridgeTask.start("roam", { { x = spot.x, y = spot.y, z = spot.z } }, nil, opts)
         end)
         if res == "started" then
             S.running = { row = "roam", kind = "roam", idle = true, startedAt = now,

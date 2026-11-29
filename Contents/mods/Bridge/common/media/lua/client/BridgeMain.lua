@@ -2876,6 +2876,11 @@ function Bridge.setHome(rect)
         log("home set rejected: bad home")
         return "bad home"
     end
+    local minSide, maxSide = BridgeData.homeLimits()
+    if h.w < minSide or h.h < minSide or h.w > maxSide or h.h > maxSide then
+        log(string.format("home set rejected: size %dx%d outside %d-%d", h.w, h.h, minSide, maxSide))
+        return "bad home"
+    end
     if BridgeHome ~= nil and type(BridgeHome.computeRange) == "function" then
         local z1, z2, bld = BridgeHome.computeRange(h)
         if z1 ~= nil then
@@ -5317,6 +5322,7 @@ CFG.ARMED.COOLDOWN = 3600
 CFG.ARMED.COOLDOWN_RAND = 3600
 
 CFG.ARMED.IDLE = {
+    none = { "ShiftWeight", "ChewNails", "WipeBrow", "PullAtCollar", "WipeHead" },
     ["1h"] = { "IdleExt01_1H", "IdleExt02_1H", "IdleExt03_1H" },
     ["2h"] = { "IdleExt01_2H", "IdleExt02_2H", "IdleExt03_2H" },
     handgun = { "IdleExt01_Handgun", "IdleExt02_Handgun", "IdleExt03_Handgun" },
@@ -6267,7 +6273,7 @@ local function updateZombieBody(body)
                 local out = false
                 pcall(function() out = BridgeWeapon.isOut(body) end)
                 if not out then
-                    local anims = { "ShiftWeight", "ChewNails", "WipeBrow", "PullAtCollar", "WipeHead" }
+                    local anims = CFG.ARMED.IDLE.none
                     local pick = anims[1 + ZombRand(#anims)]
                     pcall(function() body:setBumpType(pick) end)
                     log(string.format("idle start %s kind=none t=%d", pick, Bridge.tick))

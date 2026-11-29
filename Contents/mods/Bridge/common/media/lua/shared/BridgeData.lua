@@ -1152,9 +1152,26 @@ end
 
 
 BridgeData.HOME_MIN = 4
-BridgeData.HOME_MAX = 40
+BridgeData.HOME_MAX = 50
+BridgeData.HOME_MIN_FLOOR = 2
+BridgeData.HOME_MAX_CEILING = 100
 BridgeData.HOME_MAX_FLOORS = 6
 BridgeData.HOME_BLD_MAX = 64
+BridgeData.CORPSE_MAX = 40
+
+
+function BridgeData.homeLimits()
+    local minSide = BridgeData.sandboxNumber("HomeMinSize", BridgeData.HOME_MIN,
+        BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING)
+    local maxSide = BridgeData.sandboxNumber("HomeMaxSize", BridgeData.HOME_MAX,
+        BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING)
+    minSide = math.floor(minSide)
+    maxSide = math.floor(maxSide)
+    if minSide < BridgeData.HOME_MIN_FLOOR then minSide = BridgeData.HOME_MIN_FLOOR end
+    if maxSide > BridgeData.HOME_MAX_CEILING then maxSide = BridgeData.HOME_MAX_CEILING end
+    if maxSide < minSide then maxSide = minSide end
+    return minSide, maxSide
+end
 
 
 function BridgeData.cleanHome(t)
@@ -1165,8 +1182,9 @@ function BridgeData.cleanHome(t)
         if v == nil or v ~= v then return nil end
         out[k] = math.floor(v)
     end
-    if out.w < BridgeData.HOME_MIN or out.w > BridgeData.HOME_MAX then return nil end
-    if out.h < BridgeData.HOME_MIN or out.h > BridgeData.HOME_MAX then return nil end
+    local minSide, maxSide = BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING
+    if out.w < minSide or out.w > maxSide then return nil end
+    if out.h < minSide or out.h > maxSide then return nil end
     local hasLow = t.z1 ~= nil
     local hasHigh = t.z2 ~= nil
     if hasLow ~= hasHigh then return nil end
@@ -1256,8 +1274,8 @@ function BridgeData.cleanCorpseSpot(t)
     out.h = (h ~= nil and h == h) and math.floor(h) or 1
     if out.w < 1 then out.w = 1 end
     if out.h < 1 then out.h = 1 end
-    if out.w > BridgeData.HOME_MAX then out.w = BridgeData.HOME_MAX end
-    if out.h > BridgeData.HOME_MAX then out.h = BridgeData.HOME_MAX end
+    if out.w > BridgeData.CORPSE_MAX then out.w = BridgeData.CORPSE_MAX end
+    if out.h > BridgeData.CORPSE_MAX then out.h = BridgeData.CORPSE_MAX end
     return out
 end
 

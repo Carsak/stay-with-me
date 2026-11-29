@@ -107,7 +107,7 @@ function BridgeDoors.isPassable(door)
             yes = true
             return
         end
-        yes = BridgeDoors.canOpen(door) and ((not door:isLocked() and not door:isLockedByKey())
+        yes = BridgeDoors.canOpen(door) and ((not BridgeDoors.isLocked(door) and not BridgeDoors.isLockedByKey(door))
             or BridgeDoors.hasKey(door))
     end)
     return yes
@@ -120,7 +120,7 @@ function BridgeDoors.canOpen(door, fromSq)
         if instanceof(door, "IsoThumpable") then
             local locked = true
             pcall(function()
-                locked = door:isLocked() or door:isLockedByKey() or door:isLockedByPadlock() or door:getLockedByCode() > 0
+                locked = BridgeDoors.isLockedAny(door)
             end)
             yes = (not locked) or BridgeDoors.hasKey(door)
             if not yes and logDeny ~= nil then logDeny(door, "thumpable") end
@@ -139,7 +139,7 @@ function BridgeDoors.canOpen(door, fromSq)
         end
         local customLock = false
         pcall(function() customLock = door:hasModData() and door:getModData().CustomLock == true end)
-        if door:isLockedByKey() or customLock or door:isLocked() then
+        if BridgeDoors.isLockedByKey(door) or customLock or BridgeDoors.isLocked(door) then
             if BridgeDoors.hasKey(door) then yes = true end
             if not yes and logDeny ~= nil then logDeny(door, "door") end
             return
@@ -161,6 +161,26 @@ local function callObj(obj, name, ...)
     local ok, value = callFn(obj, name, ...)
     if ok then return value end
     return nil
+end
+
+function BridgeDoors.isLocked(obj)
+    if obj == nil then return false end
+    return callObj(obj, "isLocked") == true
+end
+
+function BridgeDoors.isLockedByKey(obj)
+    if obj == nil then return false end
+    return callObj(obj, "isLockedByKey") == true
+end
+
+function BridgeDoors.isLockedAny(obj)
+    if obj == nil then return false end
+    if BridgeDoors.isLocked(obj) then return true end
+    if BridgeDoors.isLockedByKey(obj) then return true end
+    if callObj(obj, "isLockedByPadlock") == true then return true end
+    local code = tonumber(callObj(obj, "getLockedByCode"))
+    if code ~= nil and code > 0 then return true end
+    return false
 end
 
 function BridgeDoors.keyId(door)
@@ -1241,8 +1261,7 @@ function BridgeDoors.debugInfo(body, door)
     local locked = false
     pcall(function() locked = door:isLocked() == true end)
     parts[#parts + 1] = "locked=" .. tostring(locked)
-    local lockKey = false
-    pcall(function() lockKey = door:isLockedByKey() == true end)
+    local lockKey = BridgeDoors.isLockedByKey(door)
     parts[#parts + 1] = "lockKey=" .. tostring(lockKey)
     local barricade = false
     pcall(function() barricade = door:isBarricaded() == true end)

@@ -2108,11 +2108,17 @@ BridgeServer.Commands.state = function(player, args)
     end
     if args.home ~= nil then
         local h = BridgeData.cleanHome(args.home)
-        if h ~= nil then
-            rec.home = serverHome(h) or h
-            changed = true
-        else
+        if h == nil then
             log("home rejected: bad home from " .. tostring(player:getUsername()))
+        else
+            local minSide, maxSide = BridgeData.homeLimits()
+            if h.w < minSide or h.h < minSide or h.w > maxSide or h.h > maxSide then
+                log(string.format("home rejected: size %dx%d outside %d-%d from %s",
+                    h.w, h.h, minSide, maxSide, tostring(player:getUsername())))
+            else
+                rec.home = serverHome(h) or h
+                changed = true
+            end
         end
     elseif args.clearHome then
         rec.home = nil
@@ -3849,7 +3855,10 @@ BridgeServer.Commands.pryDoor = function(player, args)
                 if isDoor then
                     local closed, locked, bar = false, false, false
                     pcall(function() closed = not o:IsOpen() end)
-                    pcall(function() locked = o:isLocked() or o:isLockedByKey() end)
+                    pcall(function() locked = o:isLocked() == true end)
+                    if not locked then
+                        pcall(function() locked = o:isLockedByKey() == true end)
+                    end
                     pcall(function() bar = o:isBarricaded() end)
                     if closed and locked and not bar then door = o break end
                 end

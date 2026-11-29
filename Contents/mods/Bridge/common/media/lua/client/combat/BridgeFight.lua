@@ -3099,7 +3099,7 @@ function BridgeFight.releaseForFollow(body, why)
         end
         if assigned then pcall(function() BridgeGunfight.releaseForFollow(body, why) end) end
     end
-    if Bridge.verbose and BridgeLog ~= nil and BridgeLog.on() then
+    if not wasHold and Bridge.verbose and BridgeLog ~= nil and BridgeLog.on() then
         log("release for follow: " .. tostring(why))
     end
     return true

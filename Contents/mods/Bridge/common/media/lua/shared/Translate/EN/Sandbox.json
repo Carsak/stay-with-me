@@ -299,5 +299,9 @@
     "Sandbox_StayWithMe_BathDuration": "Bath duration (in-game minutes)",
     "Sandbox_StayWithMe_BathDuration_tooltip": "How long a bath soak takes in in-game minutes. Default: 30.",
     "Sandbox_StayWithMe_EatCooldown": "Eat cooldown (hours)",
-    "Sandbox_StayWithMe_EatCooldown_tooltip": "Hours before the companion will eat again. 0 lets her eat whenever she wants. Default: 3."
+    "Sandbox_StayWithMe_EatCooldown_tooltip": "Hours before the companion will eat again. 0 lets her eat whenever she wants. Default: 3.",
+    "Sandbox_StayWithMe_HomeMinSize": "Home minimum size (tiles)",
+    "Sandbox_StayWithMe_HomeMinSize_tooltip": "Smallest width and height allowed when selecting a home area. Both sides must be at least this many tiles. Range: 2-100. Default: 4.",
+    "Sandbox_StayWithMe_HomeMaxSize": "Home maximum size (tiles)",
+    "Sandbox_StayWithMe_HomeMaxSize_tooltip": "Largest width and height allowed when selecting a home area. Both sides must be at most this many tiles. Range: 20-100. Default: 50. Values below the minimum size are raised to it."
 }

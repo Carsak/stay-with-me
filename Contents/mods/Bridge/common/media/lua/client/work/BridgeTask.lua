@@ -68,6 +68,7 @@ end
 
 BridgeTask.CHOP_RANGE = 1.45
 BridgeTask.STOP_DIST = 0.9
+BridgeTask.ROAM_DWELL_TICKS = 300
 BridgeTask.TOGETHER_WAIT = 20 * K.SECOND
 BridgeTask.SPOT_NUDGE = 0.42
 BridgeTask.STALL_TICKS = 1.5 * K.SECOND
@@ -647,7 +648,7 @@ function BridgeTask.resolvePryDoor(target)
                 if isDoor then
                     local closed, locked, bar = false, false, false
                     pcall(function() closed = not o:IsOpen() end)
-                    pcall(function() locked = o:isLocked() or o:isLockedByKey() end)
+                    locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(o) or false
                     pcall(function() bar = o:isBarricaded() end)
                     if closed and locked and not bar then door = o return end
                 end
@@ -3649,6 +3650,8 @@ function BridgeTask.reset()
     BridgeTask.chore = nil
     BridgeTask.choreRow = nil
     BridgeTask.choreReady = nil
+    BridgeTask.roamOpts = nil
+    BridgeTask.dwellSince = nil
     BridgeTask.pendingStart = nil
     BridgeTask.depositFull, BridgeTask.depositCount = nil, nil
     BridgeTask.deferred = {}
@@ -3746,6 +3749,7 @@ function BridgeTask.start(kind, targets, corpseDest, opts)
     if type(targets) ~= "table" then return "no targets" end
     BridgeTask.chore = opts ~= nil and opts.chore == true
     BridgeTask.choreRow = opts ~= nil and opts.choreRow or nil
+    BridgeTask.roamOpts = opts ~= nil and opts.roam or nil
     if #targets == 0 and def.noTargets ~= true then
         U.log("job reject kind=" .. tostring(kind) .. " reason=no-targets")
         return "no targets"
@@ -4810,6 +4814,8 @@ function BridgeTask.cancel(reason)
     BridgeTask.chore = nil
     BridgeTask.choreRow = nil
     BridgeTask.choreReady = nil
+    BridgeTask.roamOpts = nil
+    BridgeTask.dwellSince = nil
     return "cancelled"
 end
 
@@ -5019,6 +5025,8 @@ function BridgeTask.finish()
     BridgeTask.chore = nil
     BridgeTask.choreRow = nil
     BridgeTask.choreReady = nil
+    BridgeTask.roamOpts = nil
+    BridgeTask.dwellSince = nil
     local nextJob = BridgeTask.nextJob
     BridgeTask.nextJob = nil
     if nextJob ~= nil then
@@ -5357,6 +5365,7 @@ function BridgeTask.watchdog(body, def)
     if not BridgeTask.WATCHDOG_ENABLED then return end
     if not BridgeTask.active or body == nil or def == nil then return end
     local kind = BridgeTask.kind
+    if kind == "roam" and BridgeTask.phase == "dwell" then return end
     if kind == "sit" or kind == "lay" or kind == "sleep" or kind == "exercise"
         or kind == "anim" or kind == "hug" or kind == "shower" or kind == "bath" or kind == "wash"
         or kind == "climbLadder" or kind == "smoke" or kind == "read" or kind == "eat" then
@@ -13155,6 +13164,19 @@ function BridgeTask.kinds.roam.missing(body)
 end
 
 function BridgeTask.kinds.roam.update(body)
+    if BridgeTask.phase == "dwell" then
+        local opts = BridgeTask.roamOpts
+        local ticks = BridgeTask.ROAM_DWELL_TICKS
+        if opts ~= nil and tonumber(opts.dwellTicks) ~= nil then ticks = tonumber(opts.dwellTicks) end
+        if (Bridge.time - (BridgeTask.dwellSince or Bridge.time)) >= ticks then
+            return BridgeTask.finish()
+        end
+        if opts ~= nil and opts.faceX ~= nil and (Bridge.tick or 0) % 30 == 15 then
+            pcall(function() body:faceLocationF(opts.faceX, opts.faceY) end)
+        end
+        BridgeTask.info = "roam: dwelling"
+        return true
+    end
     local target = BridgeTask.current
     if target == nil then
         if #BridgeTask.queue == 0 then return BridgeTask.finish() end
@@ -13181,6 +13203,32 @@ function BridgeTask.kinds.roam.update(body)
     end
     local res, why = BridgeTask.walkTo(body, target, BridgeTask.STOP_DIST, true, true)
     if res == "arrived" then
+        local opts = BridgeTask.roamOpts
+        if opts ~= nil and opts.dwell == true then
+            pcall(function() BridgeMove.stopPath(body) end)
+            if BridgeMove ~= nil then
+                BridgeMove.moving = false
+                BridgeMove.forcedWalk = nil
+                BridgeMove.blendOverride = nil
+            end
+            Bridge.target = nil
+            BridgeTask.phase = "dwell"
+            BridgeTask.dwellSince = Bridge.time
+            if opts.faceX ~= nil then
+                pcall(function() body:faceLocationF(opts.faceX, opts.faceY) end)
+            end
+            local pool = nil
+            if Bridge ~= nil and Bridge.CFG ~= nil and Bridge.CFG.ARMED ~= nil
+                    and type(Bridge.CFG.ARMED.IDLE) == "table" then
+                pool = Bridge.CFG.ARMED.IDLE.none
+            end
+            if type(pool) == "table" and #pool > 0 then
+                local pick = pool[1 + ZombRand(#pool)]
+                pcall(function() body:setBumpType(pick) end)
+            end
+            BridgeTask.info = "roam: dwelling"
+            return true
+        end
         return BridgeTask.finish()
     end
     if res == "unreachable" then

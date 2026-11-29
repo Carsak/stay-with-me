@@ -1535,8 +1535,8 @@ function BridgeCallout.homeCommand(parts)
         local res = Bridge.setHome({ x = x, y = y, z = z, w = w, h = h })
         if BridgeHome ~= nil then BridgeHome.syncHandle() end
         if res == "bad home" then
-            return string.format("home set failed: size must be %d-%d on both sides",
-                BridgeData.HOME_MIN, BridgeData.HOME_MAX)
+            local minSide, maxSide = BridgeData.homeLimits()
+            return string.format("home set failed: size must be %d-%d on both sides", minSide, maxSide)
         end
         local got = BridgeHome ~= nil and BridgeHome.get() or nil
         if got == nil then return "home set failed: " .. tostring(res) end

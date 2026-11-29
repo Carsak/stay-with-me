@@ -646,7 +646,10 @@ function BridgeFastForward.tick()
     else
         if ff then reason, why = "fast-forward", BridgeFastForward.unsafe(b) end
 
-        if (reason == nil or why ~= nil) and BridgeFastForward.animalsNear(b, ff and 1 or nil) then
+        local asn = ""
+        pcall(function() asn = tostring(b:getActionStateName()) end)
+        local near = BridgeFastForward.animalsNear(b, ff and 1 or nil)
+        if (reason == nil or why ~= nil) and asn ~= "walktoward" and asn ~= "pathfind" and near then
             local w2 = BridgeFastForward.unsafe(b, BridgeFastForward.ANIMAL_FAR, true)
             if reason == nil or w2 == nil then reason, why = "animals", w2 end
         end

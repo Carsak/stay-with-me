@@ -280,5 +280,9 @@
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option1": "Fluido (60 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option2": "Equilibrado (50 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option3": "Rendimiento (40 Hz)",
-    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Mínimo (30 Hz)"
+    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Mínimo (30 Hz)",
+    "Sandbox_StayWithMe_HomeMinSize": "Tamaño mínimo de la casa (casillas)",
+    "Sandbox_StayWithMe_HomeMinSize_tooltip": "Ancho y alto mínimos permitidos al seleccionar una casa. Ambos lados deben tener al menos esta cantidad de casillas. Rango: 2-100. Por defecto: 4.",
+    "Sandbox_StayWithMe_HomeMaxSize": "Tamaño máximo de la casa (casillas)",
+    "Sandbox_StayWithMe_HomeMaxSize_tooltip": "Ancho y alto máximos permitidos al seleccionar una casa. Ambos lados deben tener como mucho esta cantidad de casillas. Rango: 20-100. Por defecto: 50. Los valores por debajo del tamaño mínimo se elevan hasta él."
 }

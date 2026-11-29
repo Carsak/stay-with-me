@@ -414,7 +414,7 @@ end
 
 local function doorLocked(obj)
     local locked = false
-    pcall(function() locked = obj:isLocked() == true or obj:isLockedByKey() == true end)
+    locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(obj) or false
     return locked
 end
 

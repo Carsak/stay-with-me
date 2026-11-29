@@ -295,3 +295,17 @@ option StayWithMe.EatCooldown
     page = StayWithMe,
     translation = StayWithMe_EatCooldown,
 }
+
+option StayWithMe.HomeMinSize
+{
+    type = integer, min = 2, max = 100, default = 4,
+    page = StayWithMe,
+    translation = StayWithMe_HomeMinSize,
+}
+
+option StayWithMe.HomeMaxSize
+{
+    type = integer, min = 20, max = 100, default = 50,
+    page = StayWithMe,
+    translation = StayWithMe_HomeMaxSize,
+}

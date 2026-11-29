@@ -594,13 +594,14 @@ function SelectUI:reason(b)
     if b == nil then return "HomeTooSmall" end
     local w = b.x2 - b.x1 + 1
     local h = b.y2 - b.y1 + 1
+    local minSide, maxSide = BridgeData.homeLimits()
     if self.mode == "pile" then
         if w < 1 or h < 1 then return "HomeTooSmall" end
-        if w > BridgeData.HOME_MAX or h > BridgeData.HOME_MAX then return "HomeTooBig" end
+        if w > BridgeData.CORPSE_MAX or h > BridgeData.CORPSE_MAX then return "HomeTooBig" end
         return nil
     end
-    if w < BridgeData.HOME_MIN or h < BridgeData.HOME_MIN then return "HomeTooSmall" end
-    if w > BridgeData.HOME_MAX or h > BridgeData.HOME_MAX then return "HomeTooBig" end
+    if w < minSide or h < minSide then return "HomeTooSmall" end
+    if w > maxSide or h > maxSide then return "HomeTooBig" end
     return nil
 end
 
@@ -620,7 +621,15 @@ end
 
 
 function SelectUI:showReason(key)
-    local modal = ISModalDialog:new(0, 0, 340, 120, tr(key), false, nil, nil)
+    local text = nil
+    if key == "HomeTooSmall" or key == "HomeTooBig" then
+        local minSide, maxSide = BridgeData.homeLimits()
+        if self.mode == "pile" then minSide, maxSide = 1, BridgeData.CORPSE_MAX end
+        text = tr(key, key == "HomeTooSmall" and minSide or maxSide)
+    else
+        text = tr(key)
+    end
+    local modal = ISModalDialog:new(0, 0, 340, 120, text, false, nil, nil)
     if modal == nil then return end
     modal:initialise()
     modal:addToUIManager()
@@ -646,7 +655,8 @@ end
 
 function SelectUI:confirmReplace(rect)
     self.pending = rect
-    local modal = ISModalDialog:new(0, 0, 340, 140, tr("HomeReplaceConfirm"), true, self, SelectUI.onReplaceDone)
+    local key = self.mode == "pile" and "CorpsePileReplaceConfirm" or "HomeReplaceConfirm"
+    local modal = ISModalDialog:new(0, 0, 340, 140, tr(key), true, self, SelectUI.onReplaceDone)
     if modal == nil then return end
     modal:initialise()
     modal:addToUIManager()
@@ -664,7 +674,26 @@ function SelectUI:onReplaceDone(button)
 end
 
 
+local function overOtherUI(self)
+    local mx, my = getMouseX(), getMouseY()
+    local tip = nil
+    pcall(function() tip = UIManager.getToolTip() end)
+    local yes = false
+    pcall(function()
+        local uis = UIManager.getUI()
+        for i = uis:size() - 1, 0, -1 do
+            local ui = uis:get(i)
+            if ui ~= nil and ui ~= self and ui ~= tip and ui:isVisible() and ui:isPointOver(mx, my) then
+                yes = true
+                return
+            end
+        end
+    end)
+    return yes
+end
+
 function SelectUI:onMouseDownOutside(x, y)
+    if overOtherUI(self) then return true end
     local sq, wx, wy = self:pickSquare()
     if sq == nil or not sq:getFloor() then return true end
     self.startX, self.startY = wx, wy
@@ -683,6 +712,11 @@ end
 
 function SelectUI:onMouseUpOutside(x, y)
     if not self.dragging then return true end
+    if overOtherUI(self) then
+        self.dragging = false
+        self.startX, self.startY, self.endX, self.endY = nil, nil, nil, nil
+        return true
+    end
     self.dragging = false
     local b = self:bounds()
     self.startX, self.startY, self.endX, self.endY = nil, nil, nil, nil

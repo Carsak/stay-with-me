@@ -2455,7 +2455,7 @@ local function pryDoorAtObject(o)
         if not isDoor then return end
         local closed, locked, bar = false, false, false
         pcall(function() closed = not o:IsOpen() end)
-        pcall(function() locked = o:isLocked() or o:isLockedByKey() end)
+        locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(o) or false
         pcall(function() bar = o:isBarricaded() end)
         if closed and locked and not bar then door = o end
     end)

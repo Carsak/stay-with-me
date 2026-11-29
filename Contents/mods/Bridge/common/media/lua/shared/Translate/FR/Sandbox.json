@@ -278,5 +278,9 @@
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option1": "Fluide (60 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option2": "Équilibré (50 Hz)",
     "Sandbox_StayWithMe_CompanionUpdateRate_Values_option3": "Performance (40 Hz)",
-    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Minimum (30 Hz)"
+    "Sandbox_StayWithMe_CompanionUpdateRate_Values_option4": "Minimum (30 Hz)",
+    "Sandbox_StayWithMe_HomeMinSize": "Taille minimale de la maison (cases)",
+    "Sandbox_StayWithMe_HomeMinSize_tooltip": "Largeur et hauteur minimales autorisées lors de la sélection d'une maison. Les deux côtés doivent faire au moins ce nombre de cases. Plage : 2-100. Par défaut : 4.",
+    "Sandbox_StayWithMe_HomeMaxSize": "Taille maximale de la maison (cases)",
+    "Sandbox_StayWithMe_HomeMaxSize_tooltip": "Largeur et hauteur maximales autorisées lors de la sélection d'une maison. Les deux côtés doivent faire au plus ce nombre de cases. Plage : 20-100. Par défaut : 50. Les valeurs inférieures à la taille minimale sont relevées à celle-ci."
 }

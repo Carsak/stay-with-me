@@ -3433,7 +3433,7 @@ function BridgeMove.toggleDoor(body, door, kind)
         if not far and BridgeData ~= nil then actor = BridgeData.owner() end
         if not wasOpen and BridgeDoors ~= nil then
             local locked = false
-            pcall(function() locked = door:isLocked() == true or door:isLockedByKey() == true end)
+            locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(door) or false
             if locked and BridgeDoors.hasKey(door, body, true) then BridgeDoors.unlock(door) end
         end
         if actor ~= nil then
@@ -3931,7 +3931,7 @@ function BridgeMove.doorsNear(red, radius, only)
                         local north, gate, locked = false, false, false
                         pcall(function() north = o:getNorth() end)
                         pcall(function() gate = o:isHoppable() end)
-                        pcall(function() locked = o:isLocked() or o:isLockedByKey() end)
+                        locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(o) or false
                         local wanted = only == nil or only == kind or (only == "gate" and gate)
                         if wanted then found[#found + 1] = {
                             d = dist2d(rx, ry, psq:getX(), psq:getY()),
@@ -3965,7 +3965,7 @@ function DOOR.usableDoor(object)
         if object:isBarricaded() or object:isObstructed() then return end
         if object:IsOpen() then ok = true return end
         local locked = false
-        pcall(function() locked = object:isLocked() or object:isLockedByKey() end)
+        locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(object) or false
         ok = not locked
     end)
     return ok
@@ -4036,9 +4036,12 @@ function DOOR.pruneBadDoors()
             end
             if open and (rec.reason == nil or rec.reason == "locked") then
                 BridgeMove.badDoors[key] = nil
+            elseif open and rec.wasOpen == false
+                    and (rec.reason == "stuck" or rec.reason == "no progress") then
+                BridgeMove.badDoors[key] = nil
             elseif rec.obj ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(rec.obj) then
                 local locked = false
-                pcall(function() locked = rec.obj:isLocked() == true or rec.obj:isLockedByKey() == true end)
+                locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(rec.obj) or false
                 if locked and BridgeDoors.hasKey(rec.obj, Bridge.body) then
                     BridgeMove.badDoors[key] = nil
                 end
@@ -4050,7 +4053,12 @@ end
 function DOOR.blacklistDoor(body, object, reason)
     local key = nil
     pcall(function() key = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
-    if key ~= nil then BridgeMove.badDoors[key] = { expires = Bridge.time + BAD_DOOR_TICKS, obj = object, reason = reason } end
+    local wasOpen = false
+    pcall(function() wasOpen = object ~= nil and object:IsOpen() == true end)
+    if key ~= nil then
+        BridgeMove.badDoors[key] = { expires = Bridge.time + BAD_DOOR_TICKS, obj = object,
+            reason = reason, wasOpen = wasOpen }
+    end
     BridgeMove.doorFailObj = object
     BridgeMove.doorFailUntil = Bridge.time + BAD_DOOR_TICKS
     BridgeMove.doorFail = reason or "locked"
@@ -4071,13 +4079,17 @@ function BridgeMove.doorBlocked(object)
     if object == nil then return false end
     local open = false
     pcall(function() open = object:IsOpen() == true end)
-    if open then return false end
     local key = nil
     pcall(function() key = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
+    local rec = key ~= nil and BridgeMove.badDoors[key] or nil
+    if rec ~= nil and Bridge.time >= (rec.expires or 0) then rec = nil end
+    if open and rec ~= nil and rec.reason ~= nil and rec.reason ~= "locked" then
+        return true
+    end
+    if open then return false end
     local fails = BridgeMove.doorFailObj == object and Bridge.time < (BridgeMove.doorFailUntil or 0)
     if not fails and not BridgeMove.badDoor(key) then return false end
-    local locked = false
-    pcall(function() locked = object:isLocked() == true or object:isLockedByKey() == true end)
+    local locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(object) or false
     if locked and BridgeDoors ~= nil and BridgeDoors.hasKey(object, Bridge.body) then
         if key ~= nil then BridgeMove.badDoors[key] = nil end
         BridgeMove.doorFailObj = nil
@@ -4098,8 +4110,17 @@ function BridgeMove.noteWindowOpened(body, object, behind)
     local x, y, z, fx, fy = nil, nil, nil, nil, nil
     pcall(function()
         local a, b = object:getSquare(), object:getOppositeSquare()
-        if a ~= nil then x, y, z = a:getX() + 0.5, a:getY() + 0.5, a:getZ() end
+        if a == nil then return end
+        x, y, z = a:getX() + 0.5, a:getY() + 0.5, a:getZ()
         if b ~= nil then fx, fy = b:getX() + 0.5, b:getY() + 0.5 end
+        if b ~= nil and body ~= nil then
+            local da = dist2d(body:getX(), body:getY(), x, y)
+            local db = dist2d(body:getX(), body:getY(), fx, fy)
+            if db < da then
+                x, y, z = b:getX() + 0.5, b:getY() + 0.5, b:getZ()
+                fx, fy = a:getX() + 0.5, a:getY() + 0.5
+            end
+        end
     end)
     if x == nil then return end
     local flag = behind == true or nil
@@ -4174,6 +4195,8 @@ function BridgeMove.closeWindows(body)
             end)
             if not ok or not open or smashed then
                 done = true
+            elseif BridgeMove.openingWay ~= nil and BridgeMove.openingWay.obj == obj then
+                done = false
             elseif BridgeMove.pendingClimb == nil and BridgeMove.cross == nil
                     and math.abs(bz - rec.z) < 0.5 and not BridgeMove.holdDoors then
                 local near = dist2d(bx, by, rec.x, rec.y)
@@ -4264,7 +4287,9 @@ function BridgeMove.askClimb(body, kind, object)
         pcall(function() b = object:getOppositeSquare() end)
         if cur ~= nil and a ~= nil and b ~= nil then
             local from, to = a, b
-            if cur:getX() == b:getX() and cur:getY() == b:getY() and cur:getZ() == b:getZ() then
+            local da = dist2d(body:getX(), body:getY(), a:getX() + 0.5, a:getY() + 0.5)
+            local db = dist2d(body:getX(), body:getY(), b:getX() + 0.5, b:getY() + 0.5)
+            if db < da then
                 from, to = b, a
             end
             local back = BridgeMove.backBlocked(from, to)
@@ -4276,11 +4301,6 @@ function BridgeMove.askClimb(body, kind, object)
             if BridgeRoute ~= nil and BridgeRoute.state ~= nil then rgoal = BridgeRoute.state.goal end
             local gx = rgoal ~= nil and rgoal.x or (goal ~= nil and goal.x or nil)
             local gy = rgoal ~= nil and rgoal.y or (goal ~= nil and goal.y or nil)
-            if gx ~= nil and gy ~= nil
-                    and not BridgeMove.beyondEdge(from, to, gx, gy, 0) then
-                BridgeMove.obstacle = "climb refused: goal on this side"
-                return false
-            end
             local bK, tK, gK = -1, -1, -1
             if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
                 pcall(function()
@@ -4291,6 +4311,13 @@ function BridgeMove.askClimb(body, kind, object)
                         if gsq ~= nil then gK = BridgeDoors.enclosureKey(gsq) end
                     end
                 end)
+            end
+            local owned = BridgeMove.openingWay ~= nil and BridgeMove.openingWay.obj == object
+            local entersGoal = bK ~= gK and tK == gK
+            if gx ~= nil and gy ~= nil and not owned and not entersGoal
+                    and not BridgeMove.beyondEdge(from, to, gx, gy, 0) then
+                BridgeMove.obstacle = "climb refused: goal on this side"
+                return false
             end
             if bK ~= -1 and bK == gK and tK ~= bK then
                 BridgeMove.obstacle = "climb refused: leaving goal enclosure"
@@ -4379,6 +4406,7 @@ function BridgeMove.climbStep(body)
         end
         BridgeMove.pendingClimb = nil
         BridgeMove.climbUntil = Bridge.time + 150
+        BridgeMove.gapWay = nil
         climbEv("started")
         return true
     end
@@ -4536,6 +4564,15 @@ local function backBlocked(from, to)
     if lc == nil or Bridge.time - lc.tick >= BACK_BLOCK then return nil end
     local axis, edge, along, dir = lineOf(from, to)
     if axis ~= lc.axis or edge ~= lc.edge or dir ~= -lc.dir or math.abs(along - lc.along) > BACK_SPAN then return nil end
+    if not Bridge.follow then
+        local g = nil
+        if BridgeRoute ~= nil and BridgeRoute.state ~= nil then g = BridgeRoute.state.goal end
+        if g == nil then g = BridgeMove.goal end
+        if g ~= nil and g.x ~= nil and g.y ~= nil then
+            local goalSide = sideOf(axis, edge, g.x, g.y, CROSS.MARGIN)
+            if goalSide == dir and lc.goalSide == lc.dir then return nil end
+        end
+    end
     local red = BridgeData.owner()
     local now = 0
     if red ~= nil then now = sideOf(axis, edge, red:getX(), red:getY(), CROSS.MARGIN) end
@@ -4861,6 +4898,10 @@ end
 local function crossEnd(body, why)
     BridgeMove.setCollide(body, true)
     local c = BridgeMove.cross
+    local crossGoal = BridgeMove.goal
+    if crossGoal == nil and BridgeRoute ~= nil and BridgeRoute.state ~= nil then
+        crossGoal = BridgeRoute.state.goal
+    end
     BridgeMove.cross = nil
     BridgeMove.crossInfo = tostring(why)
     BridgeMove.forceCross = false
@@ -4885,6 +4926,7 @@ local function crossEnd(body, why)
 
 
         BridgeMove.noCrossUntil = 0
+        BridgeMove.gapWay = nil
         if c ~= nil and c.from ~= nil and c.to ~= nil then
             local axis, edge, along, dir = lineOf(c.from, c.to)
             local redSide = c.redSide
@@ -4892,7 +4934,13 @@ local function crossEnd(body, why)
                 local red = BridgeData.owner()
                 redSide = red ~= nil and sideOf(axis, edge, red:getX(), red:getY(), CROSS.MARGIN) or 0
             end
-            BridgeMove.lastCross = { axis = axis, edge = edge, along = along, dir = dir, tick = Bridge.time, redSide = redSide }
+            local goalSide = 0
+            local g = crossGoal
+            if g ~= nil and g.x ~= nil and g.y ~= nil then
+                goalSide = sideOf(axis, edge, g.x, g.y, CROSS.MARGIN)
+            end
+            BridgeMove.lastCross = { axis = axis, edge = edge, along = along, dir = dir, tick = Bridge.time,
+                redSide = redSide, goalSide = goalSide }
             local ckey = c.from:getX() .. "," .. c.from:getY() .. ">" .. c.to:getX() .. "," .. c.to:getY()
             BridgeMove.crossLoops = BridgeMove.crossLoops or {}
             local rec = BridgeMove.crossLoops[ckey]
@@ -5078,6 +5126,13 @@ function BridgeMove.crossStep(body)
             if BridgeMove.edgeLogged ~= "back" .. key then
                 BridgeMove.edgeLogged = "back" .. key
                 log("edge " .. kind .. " ahead, not climbing back: " .. back)
+            end
+            return false
+        end
+        if not Bridge.follow and object ~= nil and BridgeMove.doorBlocked(object) then
+            if BridgeMove.edgeLogged ~= "blocked" .. key then
+                BridgeMove.edgeLogged = "blocked" .. key
+                log("edge " .. kind .. " ahead, not climbing: blacklisted")
             end
             return false
         end
@@ -5428,7 +5483,7 @@ function BridgeMove.openDoor(body, object)
         return true
     end
     local locked = false
-    pcall(function() locked = object:isLocked() or object:isLockedByKey() end)
+    locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(object) or false
     local hasKey = false
     if locked and BridgeDoors ~= nil then hasKey = BridgeDoors.hasKey(object, body, true) end
     local inRoom = false
@@ -5562,7 +5617,7 @@ function BridgeMove.doorOpenable(body, object)
     pcall(function()
         if object:isBarricaded() then ok = false return end
         local locked = false
-        pcall(function() locked = object:isLocked() or object:isLockedByKey() end)
+        locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(object) or false
         local inRoom = false
         pcall(function() inRoom = body:getCurrentSquare():getRoom() ~= nil end)
         local hasKey = false
@@ -5610,7 +5665,7 @@ function BridgeMove.startDoorAct(body, want, door, rec, fx, fy, passed)
             open = door:IsOpen() == true
             obstructed = door:isObstructed() == true
             barricaded = door:isBarricaded() == true
-            locked = door:isLocked() == true or door:isLockedByKey() == true
+            locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(door) or false
         end)
         local reach = -1
         pcall(function()
@@ -5635,7 +5690,7 @@ function BridgeMove.doorStep(body)
             open = a.door:IsOpen() == true
             obstructed = a.door:isObstructed() == true
             barricaded = a.door:isBarricaded() == true
-            locked = a.door:isLocked() == true or a.door:isLockedByKey() == true
+            locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(a.door) or false
         end)
         local reach = -1
         pcall(function()
@@ -5840,17 +5895,17 @@ BridgeMove.noClimb = false
                 return true
             end
             if instanceof(object, "IsoWindow") then
+                if not Bridge.follow and BridgeMove.doorBlocked(object) then
+                    BridgeMove.obstacle = "window blacklisted"
+                    return false
+                end
+                local wkey = nil
+                pcall(function() wkey = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
+                if BridgeMove.openingWay ~= nil and wkey ~= nil
+                    and BridgeMove.openingWay.key == wkey then
+                    return false
+                end
                 if body:isFacingObject(object, 0.5) then
-                    if not Bridge.follow and BridgeMove.doorBlocked(object) then
-                        BridgeMove.obstacle = "window blacklisted"
-                        return false
-                    end
-                    local wkey = nil
-                    pcall(function() wkey = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
-                    if BridgeMove.openingWay ~= nil and wkey ~= nil
-                        and BridgeMove.openingWay.key == wkey then
-                        return false
-                    end
                     if object:isBarricaded() then
                         DOOR.blacklistDoor(body, object, "barricade")
                         BridgeMove.obstacle = "window barricaded"

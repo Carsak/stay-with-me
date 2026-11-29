@@ -227,7 +227,26 @@ function UI:releaseControllerFocus()
     self.controller = false
 end
 
+local function overOtherUI(self)
+    local mx, my = getMouseX(), getMouseY()
+    local tip = nil
+    pcall(function() tip = UIManager.getToolTip() end)
+    local yes = false
+    pcall(function()
+        local uis = UIManager.getUI()
+        for i = uis:size() - 1, 0, -1 do
+            local ui = uis:get(i)
+            if ui ~= nil and ui ~= self and ui ~= tip and ui:isVisible() and ui:isPointOver(mx, my) then
+                yes = true
+                return
+            end
+        end
+    end)
+    return yes
+end
+
 function UI:onMouseDownOutside(x, y)
+    if overOtherUI(self) then return true end
     if self.controller then self:releaseControllerFocus() end
     if self.awaitDest then
         local sq = self:pickSquare()
@@ -254,6 +273,11 @@ function UI:onMouseMoveOutside(dx, dy)
 end
 
 function UI:onMouseUpOutside(x, y)
+    if overOtherUI(self) then
+        self.dragging = false
+        self.startX, self.startY, self.endX, self.endY = nil, nil, nil, nil
+        return true
+    end
     return self:confirmSelection()
 end
 
