@@ -193,6 +193,7 @@ BridgeTask.CHOP_SAY_COOLDOWN = 25 * K.SECOND
 BridgeTask.CORPSE_RANGE = 1.45
 BridgeTask.CORPSE_WALK_TIMEOUT = 20 * K.MINUTE
 BridgeTask.CORPSE_WALK_OPTS = { timeout = BridgeTask.CORPSE_WALK_TIMEOUT, noProgress = math.huge }
+BridgeTask.ROAM_WALK_OPTS = { timeout = 60 * K.SECOND, noProgress = 900 }
 BridgeTask.CORPSE_PICKUP_MS = 90
 BridgeTask.CORPSE_DROP_MS = 90
 
@@ -2944,6 +2945,9 @@ end
 function U.noPathKey(reason)
     if reason == "locked" then return "JobDoorLocked" end
     if reason == "barricade" then return "JobDoorBarricaded" end
+    if reason == "stuck" then return "JobDoorStuck" end
+    if reason == "blacklisted" then return "JobDoorStuck" end
+    if reason == "unclimbable" then return "JobDoorBarricaded" end
     return "JobNoPath"
 end
 
@@ -2952,6 +2956,9 @@ end
 function BridgeTask.unreachableKey(reason)
     if reason == "locked" then return "JobDoorLockedNoPath" end
     if reason == "barricade" then return "JobDoorBarricadedNoPath" end
+    if reason == "stuck" then return "JobDoorStuckNoPath" end
+    if reason == "blacklisted" then return "JobDoorStuckNoPath" end
+    if reason == "unclimbable" then return "JobDoorBarricadedNoPath" end
     return "JobNoPath"
 end
 
@@ -3170,9 +3177,13 @@ function U.routeGoal(body, target)
     BridgeTask.routeGoalZ = gz
     BridgeTask.routeAwayLoggedFor = nil
     local dGoal = math.sqrt((body:getX() - gx) ^ 2 + (body:getY() - gy) ^ 2)
-    local src = "path"
-    if BridgeMove.openingWay ~= nil then src = "opening"
-    elseif BridgeMove.gapWay ~= nil then src = "gap" end
+      local src = "path"
+      local detourLive = BridgeRoute ~= nil and BridgeRoute.state ~= nil
+          and BridgeRoute.state.detour ~= nil
+          and (Bridge.time <= (BridgeRoute.state.detour.expires or 0))
+      if detourLive then src = "detour"
+      elseif BridgeMove.openingWay ~= nil then src = "opening"
+      elseif BridgeMove.gapWay ~= nil then src = "gap" end
     local spot = BridgeTask.spot
     local spotText = spot ~= nil and string.format("%d,%d", spot.x, spot.y) or "-,-"
     U.log(string.format("route goal x=%.2f y=%.2f z=%s dGoal=%.2f src=%s target=%d,%d spot=%s",
@@ -3469,16 +3480,34 @@ function BridgeTask.requireGlass(sq)
     return true
 end
 
-function BridgeTask.choreStartKey()
+function BridgeTask.choreStartKeys()
     local row = BridgeTask.choreRow or BridgeTask.kind
+    local out = {}
+    local function have(key)
+        return BridgeSpeech ~= nil and type(BridgeSpeech.exists) == "function"
+            and BridgeSpeech.exists("IGUI_NotAlone_Say_" .. key)
+    end
     if type(row) == "string" and row ~= "" then
         local suffix = "ChoreStart" .. string.upper(string.sub(row, 1, 1)) .. string.sub(row, 2)
-        if BridgeSpeech ~= nil and type(BridgeSpeech.exists) == "function"
-                and BridgeSpeech.exists("IGUI_NotAlone_Say_" .. suffix) then
-            return suffix
+        for i = 1, 4 do
+            local key = suffix .. tostring(i)
+            if have(key) then out[#out + 1] = key end
+        end
+        if #out == 0 and have(suffix) then out[1] = suffix end
+    end
+    if #out == 0 then
+        for i = 1, 4 do
+            local key = "ChoreStart" .. tostring(i)
+            if have(key) then out[#out + 1] = key end
         end
     end
-    return "ChoreStart"
+    if #out == 0 then out[1] = "ChoreStart" end
+    return out
+end
+
+function BridgeTask.choreStartKey()
+    local keys = BridgeTask.choreStartKeys()
+    return keys[1 + ZombRand(#keys)]
 end
 
 function BridgeTask.speakMissing(kind, missingOverride)
@@ -3652,6 +3681,7 @@ function BridgeTask.reset()
     BridgeTask.choreReady = nil
     BridgeTask.roamOpts = nil
     BridgeTask.dwellSince = nil
+    BridgeTask.dwellOpts = nil
     BridgeTask.pendingStart = nil
     BridgeTask.depositFull, BridgeTask.depositCount = nil, nil
     BridgeTask.deferred = {}
@@ -4816,6 +4846,7 @@ function BridgeTask.cancel(reason)
     BridgeTask.choreReady = nil
     BridgeTask.roamOpts = nil
     BridgeTask.dwellSince = nil
+    BridgeTask.dwellOpts = nil
     return "cancelled"
 end
 
@@ -5027,6 +5058,7 @@ function BridgeTask.finish()
     BridgeTask.choreReady = nil
     BridgeTask.roamOpts = nil
     BridgeTask.dwellSince = nil
+    BridgeTask.dwellOpts = nil
     local nextJob = BridgeTask.nextJob
     BridgeTask.nextJob = nil
     if nextJob ~= nil then
@@ -6629,6 +6661,19 @@ end
 function BridgeTask.kinds.washSink.update(body)
     if BridgeMove ~= nil then BridgeMove.forcedWalk = "Walk" end
     local scope = BridgeTask.washScope or "self"
+    if BridgeTask.current == nil then
+        if #BridgeTask.queue == 0 then
+            Bridge.speak("NoWater")
+            return BridgeTask.finish()
+        end
+        local t = table.remove(BridgeTask.queue, 1)
+        BridgeTask.current = t
+        BridgeTask.washSink = nil
+        BridgeTask.washPhase = nil
+        BridgeTask.washSince = 0
+        BridgeTask.washTicks = nil
+        BridgeTask.resetWalkDest()
+    end
     local sink = BridgeTask.washSink
     if sink == nil then
         local t = BridgeTask.current
@@ -6700,17 +6745,17 @@ function BridgeTask.kinds.washSink.update(body)
             washSinkEmote("WipeBrow")
             BridgeTask.info = "wash greet"
             return true
-        elseif res == "unreachable" then
-            BridgeTask.washSink = nil
-            BridgeTask.washPhase = nil
-            BridgeTask.washTicks = nil
-            if #BridgeTask.queue > 0 then
-                U.log("wash: sink unreachable, trying next source")
-                return BridgeTask.dropTarget("wash")
-            end
-            Bridge.speak("CantReachWater")
-            return BridgeTask.finish()
-        end
+          elseif res == "unreachable" then
+              BridgeTask.washSink = nil
+              BridgeTask.washPhase = nil
+              BridgeTask.washTicks = nil
+              if #BridgeTask.queue > 0 then
+                  U.log("wash: source unreachable, next queued source")
+                  return BridgeTask.dropTarget("wash")
+              end
+              Bridge.speak("CantReachWater")
+              return BridgeTask.finish()
+          end
         BridgeTask.info = "wash walking"
         return true
     end
@@ -7137,6 +7182,20 @@ function BridgeTask.kinds.brushTeeth.update(body)
     local spot = BridgeTask.brushSpot
     if sink == nil or spot == nil then
         local t = BridgeTask.current
+        if t == nil then
+            if #BridgeTask.queue == 0 then
+                if BridgeTask.chore ~= true then Bridge.speakText(U.sayGet("NeedSink")) end
+                return BridgeTask.finish()
+            end
+            t = table.remove(BridgeTask.queue, 1)
+            BridgeTask.current = t
+            BridgeTask.brushSink = nil
+            BridgeTask.brushSpot = nil
+            BridgeTask.brushPhase = nil
+            BridgeTask.brushSince = 0
+            BridgeTask.brushTicks = nil
+            BridgeTask.resetWalkDest()
+        end
         if t ~= nil and t.sink ~= nil and t.spot ~= nil then
             sink, spot = t.sink, t.spot
         else
@@ -7204,11 +7263,17 @@ function BridgeTask.kinds.brushTeeth.update(body)
             BridgeTask.info = "brushing"
             U.log("brush: arrived")
             return true
-        elseif res == "unreachable" then
-            U.log("brush: refuse unreachable")
-            if BridgeTask.chore ~= true then Bridge.speakText(U.sayGet("CantReachSink")) end
-            return BridgeTask.finish()
-        end
+          elseif res == "unreachable" then
+              U.log("brush: source unreachable, next queued source")
+              BridgeTask.brushSink = nil
+              BridgeTask.brushSpot = nil
+              BridgeTask.brushPhase = nil
+              BridgeTask.brushSince = 0
+              BridgeTask.brushTicks = nil
+              if #BridgeTask.queue > 0 then return BridgeTask.dropTarget("brush") end
+              if BridgeTask.chore ~= true then Bridge.speakText(U.sayGet("CantReachSink")) end
+              return BridgeTask.finish()
+          end
         BridgeTask.info = "brush walking"
         return true
     end
@@ -13165,11 +13230,19 @@ end
 
 function BridgeTask.kinds.roam.update(body)
     if BridgeTask.phase == "dwell" then
-        local opts = BridgeTask.roamOpts
+        local opts = BridgeTask.dwellOpts or BridgeTask.roamOpts
         local ticks = BridgeTask.ROAM_DWELL_TICKS
         if opts ~= nil and tonumber(opts.dwellTicks) ~= nil then ticks = tonumber(opts.dwellTicks) end
         if (Bridge.time - (BridgeTask.dwellSince or Bridge.time)) >= ticks then
-            return BridgeTask.finish()
+            U.log(string.format("roam dwell end held=%.1f ticks=%d queue=%d",
+                Bridge.time - (BridgeTask.dwellSince or Bridge.time), ticks, #BridgeTask.queue))
+            BridgeTask.phase = "walk"
+            BridgeTask.dwellSince = nil
+            BridgeTask.dwellOpts = nil
+            BridgeTask.current = nil
+            BridgeTask.info = "roam: next stop"
+            if #BridgeTask.queue == 0 then return BridgeTask.finish() end
+            return true
         end
         if opts ~= nil and opts.faceX ~= nil and (Bridge.tick or 0) % 30 == 15 then
             pcall(function() body:faceLocationF(opts.faceX, opts.faceY) end)
@@ -13201,9 +13274,10 @@ function BridgeTask.kinds.roam.update(body)
             return true
         end
     end
-    local res, why = BridgeTask.walkTo(body, target, BridgeTask.STOP_DIST, true, true)
+    local res, why = BridgeTask.walkTo(body, target, BridgeTask.STOP_DIST, true, true, nil,
+        BridgeTask.ROAM_WALK_OPTS)
     if res == "arrived" then
-        local opts = BridgeTask.roamOpts
+        local opts = target.roam or BridgeTask.roamOpts
         if opts ~= nil and opts.dwell == true then
             pcall(function() BridgeMove.stopPath(body) end)
             if BridgeMove ~= nil then
@@ -13214,6 +13288,21 @@ function BridgeTask.kinds.roam.update(body)
             Bridge.target = nil
             BridgeTask.phase = "dwell"
             BridgeTask.dwellSince = Bridge.time
+            BridgeTask.dwellOpts = opts
+            U.log(string.format("roam dwell start ticks=%d face=%s,%s queue=%d",
+                tonumber(opts.dwellTicks) or BridgeTask.ROAM_DWELL_TICKS,
+                tostring(opts.faceX), tostring(opts.faceY), #BridgeTask.queue))
+            if target.say ~= nil and Bridge.speak ~= nil then
+                local keys = { target.say }
+                for i = 1, 4 do
+                    local key = target.say .. tostring(i)
+                    if BridgeSpeech ~= nil and type(BridgeSpeech.exists) == "function"
+                            and BridgeSpeech.exists("IGUI_NotAlone_Say_" .. key) then
+                        keys[#keys + 1] = key
+                    end
+                end
+                pcall(Bridge.speak, keys[1 + ZombRand(#keys)])
+            end
             if opts.faceX ~= nil then
                 pcall(function() body:faceLocationF(opts.faceX, opts.faceY) end)
             end

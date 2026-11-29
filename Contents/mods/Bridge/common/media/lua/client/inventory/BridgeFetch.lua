@@ -415,13 +415,14 @@ end
 
 local homeMemoAt, homeMemoKey, homeMemoOut = nil, nil, nil
 local HOME_TARGET_TTL = 120
+local HOME_TARGET_CAP = 400
 
 local function homeTargets(perFloorCap, totalCap, force)
     local h = nil
     pcall(function() h = BridgeHome ~= nil and BridgeHome.get() or nil end)
     if h == nil then return nil end
     local floors = floorList(h)
-    perFloorCap = tonumber(perFloorCap) or 80
+    perFloorCap = tonumber(perFloorCap) or HOME_TARGET_CAP
     totalCap = tonumber(totalCap) or (perFloorCap * math.max(1, #floors))
     local keyParts = { h.x, h.y, h.w, h.h, perFloorCap, totalCap }
     for i = 1, #floors do keyParts[#keyParts + 1] = floors[i] end
@@ -724,7 +725,7 @@ function BridgeFetch.findItem(needId, force)
                     if it ~= nil then
                         local m = nil
                         pcall(function() m = need.matches(it) end)
-                        if m then
+                        if m and m ~= 0 then
                             local score = need.fluid and m or -d
                             if bestScore == nil or score > bestScore then best, bestScore = it, score end
                         end
@@ -1313,37 +1314,40 @@ function BridgeFetch.jobMissing(kind, targets)
                 end
             end
             if needCut then out[#out + 1] = "cutTool" end
-        elseif kind == "cleanUp" then
-            local need = {}
-            for i = 1, #targets do
-                local t = targets[i]
-                local sq = getCell():getGridSquare(t.x, t.y, t.z)
-                if sq ~= nil then
-                    local kinds = BridgeTask.squareCleanKinds(sq)
-                    for k = 1, #kinds do
-                        local kk = kinds[k]
-                        local tool, cleaner, canDo = BridgeTask.cleanKindTool(b, kk)
-                        if not canDo then
-                            if kk == "blood" or kk == "grime" then
-                                if tool == nil then need.implement = true end
-                                if cleaner == nil then need.fluid = true end
-                            elseif kk == "graffiti" then
-                                if tool == nil then need.implement = true end
-                                if cleaner == nil then need.petrol = true end
-                            elseif kk == "ashes" then
-                                if tool == nil then need.ash = true end
-                            elseif kk == "vine" then
-                                if tool == nil then need.cut = true end
-                            end
-                        end
-                    end
-                end
-            end
-            if need.implement then out[#out + 1] = "cleanImplement" end
-            if need.fluid then out[#out + 1] = "cleanerFluid" end
-            if need.petrol then out[#out + 1] = "petrol" end
-            if need.ash then out[#out + 1] = "ashTool" end
-            if need.cut then out[#out + 1] = "cutTool" end
+          elseif kind == "cleanUp" then
+              local need = {}
+              local canAny = false
+              for i = 1, #targets do
+                  local t = targets[i]
+                  local sq = getCell():getGridSquare(t.x, t.y, t.z)
+                  if sq ~= nil then
+                      local kinds = BridgeTask.squareCleanKinds(sq)
+                      for k = 1, #kinds do
+                          local kk = kinds[k]
+                          local tool, cleaner, canDo = BridgeTask.cleanKindTool(b, kk)
+                          if canDo then
+                              canAny = true
+                          elseif kk == "blood" or kk == "grime" then
+                              if tool == nil then need.implement = true end
+                              if cleaner == nil then need.fluid = true end
+                          elseif kk == "graffiti" then
+                              if tool == nil then need.implement = true end
+                              if cleaner == nil then need.petrol = true end
+                          elseif kk == "ashes" then
+                              if tool == nil then need.ash = true end
+                          elseif kk == "vine" then
+                              if tool == nil then need.cut = true end
+                          end
+                      end
+                  end
+              end
+              if not canAny then
+                  if need.implement then out[#out + 1] = "cleanImplement" end
+                  if need.fluid then out[#out + 1] = "cleanerFluid" end
+                  if need.petrol then out[#out + 1] = "petrol" end
+                  if need.ash then out[#out + 1] = "ashTool" end
+                  if need.cut then out[#out + 1] = "cutTool" end
+              end
         elseif kind == "tendAnimals" then
             local hutch, animal = {}, {}
             for i = 1, #targets do

@@ -699,12 +699,14 @@ BridgeWash.spotNear = spotNear
 
 function BridgeWash.findBrushWater(body, rect)
     local list = BridgeWash.waterList(body, nil, nil, rect, true)
+    local out = {}
     for i = 1, #list do
         local spot = nil
         pcall(function() spot = spotNear(body, list[i].o) end)
-        if spot ~= nil then return list[i].o, spot end
+        if spot ~= nil then out[#out + 1] = { o = list[i].o, spot = spot } end
     end
-    return nil, nil
+    if #out == 0 then return nil, nil, out end
+    return out[1].o, out[1].spot, out
 end
 
 

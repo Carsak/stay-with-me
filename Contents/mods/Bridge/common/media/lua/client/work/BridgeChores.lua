@@ -43,7 +43,7 @@ local ROWS = {
     read = { idle = true, cooldownH = 0.75 },
     brush = { idle = true, cooldownH = 12 },
     smoke = { idle = true, cooldownH = 3 },
-    roam = { idle = true, cooldownH = 0.25 },
+    roam = { idle = true, cooldownH = 0 },
 }
 
 local SCAN_ROWS = { "animals", "troughs", "tend", "harvest", "clean", "yard", "chop", "closeWindows", "closeCurtains", "corpses" }
@@ -68,11 +68,12 @@ local S = {
     lastNeed = 0,
     lastIdle = nil,
     lastSeat = nil,
-    nextDecisionAt = 0,
-    nextIdleAt = 0,
-    idleAllowedAt = 0,
-    scanBootDone = false,
-    forceRoam = false,
+      nextDecisionAt = 0,
+      nextIdleAt = 0,
+      idleAllowedAt = 0,
+      anchorRetryAt = 0,
+      scanBootDone = false,
+      forceRoam = false,
     armed = false,
     playerBusyUntil = 0,
     scanReady = false,
@@ -137,8 +138,12 @@ end
 
 local MANUAL_STOP_HOURS = 3
 local MANUAL_STOP_TIME = MANUAL_STOP_HOURS * 60 * 60 * FLOOR
+local MANUAL_HOLD_HOURS = 0.75
+local MANUAL_HOLD_TIME = MANUAL_HOLD_HOURS * 60 * 60 * FLOOR
 local ABORT_RETRY_HOURS = 0.25
 local ABORT_RETRY_TIME = ABORT_RETRY_HOURS * 60 * 60 * FLOOR
+local ANCHOR_RETRY_HOURS = 0.25
+local ANCHOR_RETRY_TIME = ANCHOR_RETRY_HOURS * 60 * 60 * FLOOR
 local KIND_ROW = {
     tendCrops = "tend", harvestCrops = "harvest",
     tendAnimals = "animals", animalCare = "animals", petAnimals = "animals",
@@ -152,6 +157,7 @@ function BridgeChores.noteManualStop(kind)
     local id = KIND_ROW[kind]
     if id == nil then return end
     local now = Bridge.time or 0
+    S.manualHoldUntil = 0
     if id == "deposit" then
         S.retry[id] = now + MANUAL_STOP_TIME
         S.cooldown[id] = nil
@@ -726,6 +732,9 @@ end
 
 local function returnToAnchor(body)
     if BridgeHome == nil or type(BridgeHome.anchor) ~= "function" then return end
+    local now = Bridge.time or 0
+    if now < (S.anchorRetryAt or 0) then return end
+    if now < retryUntil("roam") then return end
     local ax, ay, az = BridgeHome.anchor(bodyZ(body))
     if ax == nil then return end
     if BridgeTask ~= nil and BridgeTask.active ~= true then
@@ -737,6 +746,9 @@ local function returnToAnchor(body)
             S.nextIdleAt = 0
             return
         end
+        S.anchorRetryAt = now + ANCHOR_RETRY_TIME
+        log(string.format("anchor start failed, retry in %.2fh", ANCHOR_RETRY_HOURS))
+        return
     end
     local ct = BridgeRoute.state.target
     if ct == nil or math.abs((ct.x or -9999) - ax) > 0.6
@@ -1324,6 +1336,7 @@ local function roamAnchorKind(o)
 end
 
 local ROAM_ANCHOR_SCAN = 24
+local ROAM_STOPS = 3
 
 local function roamScanRect(h, z)
     local w = math.min(h.w, ROAM_ANCHOR_SCAN)
@@ -1387,16 +1400,54 @@ local function roamAnchors(h, body)
     return out
 end
 
+local function roamStops(body, h)
+    local out = {}
+    local anchors = roamAnchors(h, body)
+    if #anchors == 0 then return out end
+    local byKind = {}
+    local kinds = {}
+    for i = 1, #anchors do
+        local a = anchors[i]
+        local k = a.anchor or "plain"
+        if byKind[k] == nil then
+            byKind[k] = {}
+            kinds[#kinds + 1] = k
+        end
+        local bucket = byKind[k]
+        bucket[#bucket + 1] = a
+    end
+    for i = #kinds, 2, -1 do
+        local j = 1 + ZombRand(i)
+        kinds[i], kinds[j] = kinds[j], kinds[i]
+    end
+    local want = math.min(ROAM_STOPS, #anchors)
+    for i = 1, #kinds do
+        if #out >= want then break end
+        local bucket = byKind[kinds[i]]
+        if #bucket > 0 then
+            out[#out + 1] = table.remove(bucket, 1 + ZombRand(#bucket))
+        end
+    end
+    if #out < want then
+        for i = 1, #kinds do
+            if #out >= want then break end
+            local bucket = byKind[kinds[i]]
+            while #bucket > 0 and #out < want do
+                out[#out + 1] = table.remove(bucket, 1 + ZombRand(#bucket))
+            end
+        end
+    end
+    return out
+end
+
 local function pickRoam(body, h)
     local cell = nil
     pcall(function() cell = getCell() end)
     if cell == nil then return nil end
     local z = bodyZ(body)
     if not floorReachable(h, z, z) then return nil end
-    if ZombRand(2) == 0 then
-        local anchors = roamAnchors(h, body)
-        if #anchors > 0 then return anchors[1 + ZombRand(#anchors)] end
-    end
+    local anchors = roamAnchors(h, body)
+    if #anchors > 0 then return anchors[1 + ZombRand(#anchors)] end
     local bx, by = body:getX(), body:getY()
     local px, py = nil, nil
     local red = BridgeData.owner()
@@ -1600,15 +1651,25 @@ local function brushSinkTarget(body, h)
     for i = 1, #floors do
         if floors[i] ~= z0 then ordered[#ordered + 1] = floors[i] end
     end
+    local targets = {}
     for f = 1, #ordered do
         local rect = rectFor(h, ordered[f])
-        local sink, spot = nil, nil
-        pcall(function() sink, spot = BridgeWash.findBrushWater(body, rect) end)
-        if sink ~= nil and spot ~= nil then
-            return { x = spot.x, y = spot.y, z = spot.z, sink = sink, spot = spot }
+        local list = nil
+        pcall(function()
+            local _s, _p, all = BridgeWash.findBrushWater(body, rect)
+            list = all
+        end)
+        for i = 1, #(list or {}) do
+            local entry = list[i]
+            local spot = entry.spot
+            if spot ~= nil then
+                targets[#targets + 1] = { x = spot.x, y = spot.y, z = spot.z,
+                    sink = entry.o, spot = spot }
+            end
         end
     end
-    return nil
+    if #targets == 0 then return nil end
+    return targets
 end
 
 local function fetchHas(id)
@@ -1838,6 +1899,7 @@ local function startIdle(id, body, h, now, force)
         if res == "started" then
             startOk("sit")
             S.running = { row = "sit", kind = "sit", idle = true, startedAt = now,
+                manual = force == true,
                 done0 = BridgeTask.doneCount or 0, need = 1, targets = order, changedAt = now, sig = nil,
                 jobId = BridgeTask.jobId }
             return true, "started"
@@ -1847,26 +1909,45 @@ local function startIdle(id, body, h, now, force)
     end
 
     if id == "roam" then
-        local spot = pickRoam(body, h)
-        if spot == nil then
+        local spots = roamStops(body, h)
+        if #spots == 0 then
+            local spot = pickRoam(body, h)
+            if spot ~= nil then spots[1] = spot end
+        end
+        if #spots == 0 then
             local bs = nil
             pcall(function() bs = body:getCurrentSquare() end)
-            if bs ~= nil then spot = { x = bs:getX(), y = bs:getY(), z = bs:getZ() } end
+            if bs ~= nil then spots[1] = { x = bs:getX(), y = bs:getY(), z = bs:getZ() } end
         end
-        if spot == nil then return false, "no spot" end
-        local opts = { chore = force ~= true, choreRow = "roam" }
-        if spot.anchor ~= nil then
-            opts.choreRow = "roam" .. string.upper(string.sub(spot.anchor, 1, 1)) .. string.sub(spot.anchor, 2)
-            opts.roam = { dwell = true, dwellTicks = ROAM_SCENE_DWELL, faceX = spot.faceX, faceY = spot.faceY }
-            log(string.format("roam anchor=%s stand=%d,%d,%d face=%.1f,%.1f",
-                tostring(spot.anchor), spot.x, spot.y, spot.z, spot.faceX, spot.faceY))
+        if #spots == 0 then return false, "no spot" end
+        local targets = {}
+        local opts = { chore = force ~= true, choreRow = "roam", manual = force == true }
+        for i = 1, #spots do
+            local s = spots[i]
+            targets[i] = { x = s.x, y = s.y, z = s.z }
+            if s.anchor ~= nil then
+                targets[i].roam = { dwell = true, dwellTicks = ROAM_SCENE_DWELL,
+                    faceX = s.faceX, faceY = s.faceY }
+                targets[i].say = "ChoreStartRoam" .. string.upper(string.sub(s.anchor, 1, 1))
+                    .. string.sub(s.anchor, 2)
+                log(string.format("roam stop %d anchor=%s stand=%d,%d,%d face=%.1f,%.1f",
+                    i, tostring(s.anchor), s.x, s.y, s.z, s.faceX, s.faceY))
+            else
+                log(string.format("roam stop %d plain stand=%d,%d,%d", i, s.x, s.y, s.z))
+            end
+        end
+        if #spots == 1 and spots[1].anchor ~= nil then
+            opts.choreRow = "roam" .. string.upper(string.sub(spots[1].anchor, 1, 1))
+                .. string.sub(spots[1].anchor, 2)
+            opts.roam = targets[1].roam
         end
         local res = nil
         pcall(function()
-            res = BridgeTask.start("roam", { { x = spot.x, y = spot.y, z = spot.z } }, nil, opts)
+            res = BridgeTask.start("roam", targets, nil, opts)
         end)
         if res == "started" then
             S.running = { row = "roam", kind = "roam", idle = true, startedAt = now,
+                manual = force == true,
                 done0 = BridgeTask.doneCount or 0, need = 1, changedAt = now, sig = nil,
                 jobId = BridgeTask.jobId }
             return true, "started"
@@ -1917,11 +1998,11 @@ local function startIdle(id, body, h, now, force)
                 and BridgeFetch.findItem("toothbrush") ~= nil
             if not fetchable then return false, "no brush" end
         end
-        local target = brushSinkTarget(body, h)
-        if target == nil then return false, "no sink" end
+        local targets = brushSinkTarget(body, h)
+        if targets == nil then return false, "no sink" end
         local res = nil
         pcall(function()
-            res = BridgeTask.start("brushTeeth", { target }, nil,
+            res = BridgeTask.start("brushTeeth", targets, nil,
                 { chore = force ~= true, choreRow = "brush" })
         end)
         if res == "started" then
@@ -2026,10 +2107,6 @@ local function idleTargets(body, h)
         if started then return end
         table.remove(cands, pickIdx)
     end
-    if on("roam") then
-        local ok = startIdle("roam", body, h, now)
-        if ok then return end
-    end
     S.nextIdleAt = now + IDLE_GAP
 end
 
@@ -2052,6 +2129,7 @@ end
 local function breakIdle(body)
     local broke = S.running ~= nil or S.waiting ~= nil
     S.forceRoam = false
+    S.manualHoldUntil = 0
     local r = S.running
     if r ~= nil then
         if r.row == "wash" then
@@ -2300,7 +2378,7 @@ function BridgeChores.tick(body)
         if not stopped then
             local r = S.running
             if r ~= nil and (r.row == "sit" or r.row == "roam")
-                    and S.forceRoam ~= true and S.scanReady
+                    and r.manual ~= true and S.forceRoam ~= true and S.scanReady
                     and now >= (S.nextDecisionAt or 0) then
                 S.nextDecisionAt = now + DECISION_GAP
                 local cands = candidates(body)
@@ -2347,6 +2425,12 @@ function BridgeChores.tick(body)
     end
 
     local now = Bridge.time or 0
+    if now < (S.manualHoldUntil or 0) then
+        if BridgeTask.active ~= true and S.running == nil then
+            idleTargets(body, h)
+        end
+        return
+    end
     if now < (S.nextDecisionAt or 0) then return end
     S.nextDecisionAt = now + DECISION_GAP
 
@@ -2785,8 +2869,13 @@ function BridgeChores.debugForce(id, index)
     end
     if row ~= nil and row.idle == true then
         if id ~= "roam" then S.forceRoam = false end
-        ok, res = startIdle(id, body, h, now, true)
-        if id == "roam" then S.forceRoam = ok == true end
+            ok, res = startIdle(id, body, h, now, true)
+            if id == "roam" then S.forceRoam = ok == true end
+            if ok == true then
+                S.manualHoldUntil = (Bridge.time or 0) + MANUAL_HOLD_TIME
+                log(string.format("manual hold %s %.2fh until %.0f", tostring(id),
+                    MANUAL_HOLD_HOURS, S.manualHoldUntil))
+            end
     else
         S.forceRoam = false
         local kind = choreKind(id)

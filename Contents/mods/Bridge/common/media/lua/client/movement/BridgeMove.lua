@@ -4271,15 +4271,28 @@ function BridgeMove.askClimb(body, kind, object)
         local red = BridgeData.owner()
         if red ~= nil then goal = { x = red:getX(), y = red:getY() } end
     end
-    if kind == "fence" and goal ~= nil and goal.x ~= nil and goal.y ~= nil and object ~= nil then
-        local cur, sq = nil, nil
-        pcall(function() cur = body:getCurrentSquare() end)
-        pcall(function() sq = object:getSquare() end)
-        if cur ~= nil and sq ~= nil
-                and not BridgeMove.beyondEdge(cur, sq, goal.x, goal.y, 0) then
-            return false
-        end
-    end
+      if kind == "fence" and goal ~= nil and goal.x ~= nil and goal.y ~= nil and object ~= nil then
+          local cur, sq = nil, nil
+          pcall(function() cur = body:getCurrentSquare() end)
+          pcall(function() sq = object:getSquare() end)
+          if cur ~= nil and sq ~= nil
+                  and not BridgeMove.beyondEdge(cur, sq, goal.x, goal.y, 0) then
+              return false
+          end
+          if cur ~= nil and sq ~= nil and BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+              local fromK, toK, goalK = -1, -1, -1
+              pcall(function()
+                  fromK = BridgeDoors.enclosureKey(cur)
+                  toK = BridgeDoors.enclosureKey(sq)
+                  local gsq = getCell():getGridSquare(math.floor(goal.x), math.floor(goal.y), math.floor(cur:getZ()))
+                  if gsq ~= nil then goalK = BridgeDoors.enclosureKey(gsq) end
+              end)
+              if toK ~= -1 and fromK ~= toK and toK ~= goalK then
+                  BridgeMove.obstacle = nil
+                  return false
+              end
+          end
+      end
     if (kind == "window" or kind == "frame") and object ~= nil then
         local cur, a, b = nil, nil, nil
         pcall(function() cur = body:getCurrentSquare() end)
@@ -5109,16 +5122,21 @@ function BridgeMove.crossStep(body)
             end
             return false
         end
-        if from:getBuilding() == nil and to:getBuilding() ~= nil then
-            local gsq = nil
-            pcall(function() gsq = getCell():getGridSquare(goal.x, goal.y, goal.z or 0) end)
-            if gsq ~= nil and gsq:getBuilding() == nil then
-                if BridgeMove.edgeLogged ~= "enter" .. key then
-                    BridgeMove.edgeLogged = "enter" .. key
-                    log("edge " .. kind .. " ahead, not entering building: goal outside")
-                end
-                return false
+        local fromK, toK, goalK = -1, -1, -1
+        if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+            pcall(function()
+                fromK = BridgeDoors.enclosureKey(from)
+                toK = BridgeDoors.enclosureKey(to)
+                local gsq = getCell():getGridSquare(goal.x, goal.y, goal.z or 0)
+                if gsq ~= nil then goalK = BridgeDoors.enclosureKey(gsq) end
+            end)
+        end
+        if toK ~= -1 and fromK ~= toK and toK ~= goalK then
+            if BridgeMove.edgeLogged ~= "enter" .. key then
+                BridgeMove.edgeLogged = "enter" .. key
+                log("edge " .. kind .. " ahead, not entering building: goal outside")
             end
+            return false
         end
 
         local back = backBlocked(from, to)
@@ -5837,8 +5855,28 @@ BridgeMove.noClimb = false
 
             local gate = DOOR.isDoor(object)
 
-            if not gate and (properties:get("FenceTypeLow") or object:isHoppable()) then
-                if body:isFacingObject(object, 0.5) then
+              if not gate and (properties:get("FenceTypeLow") or object:isHoppable()) then
+                  local fgoal = BridgeMove.goal
+                  if fgoal ~= nil and fgoal.x ~= nil and fgoal.y ~= nil
+                          and BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+                      local cur, fsq = nil, nil
+                      pcall(function() cur = body:getCurrentSquare() end)
+                      pcall(function() fsq = object:getSquare() end)
+                      if cur ~= nil and fsq ~= nil then
+                          local fromK, toK, goalK = -1, -1, -1
+                          pcall(function()
+                              fromK = BridgeDoors.enclosureKey(cur)
+                              toK = BridgeDoors.enclosureKey(fsq)
+                              local gsq = getCell():getGridSquare(math.floor(fgoal.x), math.floor(fgoal.y), math.floor(cur:getZ()))
+                              if gsq ~= nil then goalK = BridgeDoors.enclosureKey(gsq) end
+                          end)
+                          if toK ~= -1 and fromK ~= toK and toK ~= goalK then
+                              BridgeMove.obstacle = nil
+                              return false
+                          end
+                      end
+                  end
+                  if body:isFacingObject(object, 0.5) then
                     local pass = BridgeRoute.passInstead(body, "fence")
                     if pass ~= nil then
                         BridgeMove.obstacle = "low fence: " .. pass
@@ -5895,6 +5933,17 @@ BridgeMove.noClimb = false
                 return true
             end
             if instanceof(object, "IsoWindow") then
+                local ow = BridgeMove.openingWay
+                if ow ~= nil and ow.kind == "door" then
+                    if ow.arrived then
+                        local osq = nil
+                        pcall(function() osq = body:getCurrentSquare() end)
+                        local onNear = ow.near ~= nil and osq ~= nil
+                            and osq:getX() == ow.near:getX() and osq:getY() == ow.near:getY()
+                        if not onNear then ow.arrived = false end
+                    end
+                    return false
+                end
                 if not Bridge.follow and BridgeMove.doorBlocked(object) then
                     BridgeMove.obstacle = "window blacklisted"
                     return false
@@ -5945,17 +5994,23 @@ BridgeMove.noClimb = false
                         BridgeMove.obstacle = "window climb"
                         obstacleEv(body, object, "window", nil, true, BridgeMove.obstacle)
                         return true
-                    else
-                        DOOR.blacklistDoor(body, object, "locked")
-                        BridgeMove.obstacle = "window not climbable"
-                        obstacleEv(body, object, "window", nil, false, BridgeMove.obstacle)
-                        return false
-                    end
-                else
-                    body:faceThisObject(object)
-                    return true
-                end
-            end
+                      else
+                          DOOR.blacklistDoor(body, object, "locked")
+                          BridgeMove.obstacle = "window not climbable"
+                          obstacleEv(body, object, "window", nil, false, BridgeMove.obstacle)
+                          return false
+                      end
+                  else
+                      local ow2 = BridgeMove.openingWay
+                      local wkey2 = nil
+                      pcall(function() wkey2 = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
+                      if ow2 ~= nil and wkey2 ~= nil and ow2.key ~= wkey2 then
+                          return false
+                      end
+                      body:faceThisObject(object)
+                      return true
+                  end
+              end
 
             if instanceof(object, "IsoDoor") or (instanceof(object, "IsoThumpable") and object:isDoor()) then
                 if body:isFacingObject(object, 0.5) then
