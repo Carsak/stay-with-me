@@ -249,14 +249,17 @@ function BridgeLadder.tryFollowClimb(red, z, pull)
     local bodyZ = nil
     pcall(function() bodyZ = body:getZ() end)
     local toZ = math.floor(z)
-    local down = z < pull.fromZ - 0.5
+    local down = pull.down
+    if down == nil then down = z < pull.fromZ - 0.5 end
     local onFromFloor = bodyZ ~= nil and math.floor(bodyZ) == math.floor(pull.fromZ)
-    local near = false
-    pcall(function()
-        local dx = body:getX() - red:getX()
-        local dy = body:getY() - red:getY()
-        near = (dx * dx + dy * dy) <= 64
-    end)
+    local near = pull.route ~= nil
+    if not near then
+        pcall(function()
+            local dx = body:getX() - red:getX()
+            local dy = body:getY() - red:getY()
+            near = (dx * dx + dy * dy) <= 64
+        end)
+    end
     local fighting = false
     pcall(function()
         fighting = (BridgeFight ~= nil
@@ -275,26 +278,28 @@ function BridgeLadder.tryFollowClimb(red, z, pull)
         return true
     end
     if not (onFromFloor and near and not fighting) then return false end
-    local sq = nil
-    pcall(function()
-        sq = getCell():getGridSquare(math.floor(pull.fromX), math.floor(pull.fromY), math.floor(pull.fromZ))
-    end)
-    local ladder = nil
-    if sq ~= nil then
+    local route = pull.route
+    local ladder = pull.ladder
+    if route == nil then
+        local sq = nil
         pcall(function()
-            if down then
-                ladder = sq:getLadderUnder() or sq:getLadder()
-            else
-                ladder = sq:getLadder() or sq:getLadderUnder()
-            end
+            sq = getCell():getGridSquare(math.floor(pull.fromX), math.floor(pull.fromY), math.floor(pull.fromZ))
         end)
+        if sq ~= nil then
+            pcall(function()
+                if down then
+                    ladder = sq:getLadderUnder() or sq:getLadder()
+                else
+                    ladder = sq:getLadder() or sq:getLadderUnder()
+                end
+            end)
+        end
+        log(string.format("ladder follow: sq=%s ladder=%s", tostring(sq ~= nil), tostring(ladder ~= nil)))
+        if ladder ~= nil then
+            pcall(function() route = BridgeLadder.route(getCell(), ladder, down, toZ) end)
+        end
+        log(string.format("ladder follow: route=%s", tostring(route ~= nil)))
     end
-    log(string.format("ladder follow: sq=%s ladder=%s", tostring(sq ~= nil), tostring(ladder ~= nil)))
-    local route = nil
-    if ladder ~= nil then
-        pcall(function() route = BridgeLadder.route(getCell(), ladder, down, toZ) end)
-    end
-    log(string.format("ladder follow: route=%s", tostring(route ~= nil)))
     if route == nil then return false end
     local res = BridgeTask.start("climbLadder", { {
         x = math.floor(pull.fromX), y = math.floor(pull.fromY),
@@ -652,7 +657,7 @@ function BridgeLadder.findRoute(body, toZ)
                 if up ~= nil then
                     local route = BridgeLadder.route(cell, up, false, toZ)
                     if route ~= nil and math.floor(route.top.z) == math.floor(toZ) then
-                        return route, false
+                        return route, false, up
                     end
                 end
                 local dn = nil
@@ -660,7 +665,7 @@ function BridgeLadder.findRoute(body, toZ)
                 if dn ~= nil then
                     local route = BridgeLadder.route(cell, dn, true, toZ)
                     if route ~= nil and math.floor(route.bottom.z) == math.floor(toZ) then
-                        return route, true
+                        return route, true, dn
                     end
                 end
             end

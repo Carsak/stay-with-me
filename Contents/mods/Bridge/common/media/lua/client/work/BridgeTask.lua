@@ -226,6 +226,8 @@ BridgeTask.PRY_CHANCE_K = 3
 BridgeTask.PRY_SOUND_START = "CrowbarHit"
 BridgeTask.PRY_SOUND_SUCCESS = "BreakBarricadePlank"
 BridgeTask.PRY_SOUND_FAIL = "CrowbarBreak"
+BridgeTask.PRY_SOUND_VEHICLE = "BreakBarricadeMetal"
+BridgeTask.PRY_VEHICLE_RANGE = 1.2
 
 
 BridgeTask.DOORS_ENABLED = 1
@@ -653,6 +655,54 @@ function BridgeTask.resolvePryDoor(target)
         end
     end)
     return door
+end
+
+function BridgeTask.resolvePryVehicle(target)
+    if target == nil or target.v == nil or target.part == nil then return nil end
+    local part, vehicle = nil, nil
+    pcall(function()
+        vehicle = getVehicleById(tonumber(target.v))
+        if vehicle == nil then return end
+        local p = vehicle:getPartById(tostring(target.part))
+        if p == nil or p:getDoor() == nil or p:getInventoryItem() == nil then return end
+        local d = p:getDoor()
+        if d:isOpen() or not d:isLocked() then return end
+        part = p
+    end)
+    if part == nil then return nil end
+    return part, vehicle
+end
+
+function BridgeTask.pryVehicleStand(body, vehicle, part)
+    local stand = nil
+    local seat = -1
+    pcall(function() seat = part:getContainerSeatNumber() end)
+    if seat ~= nil and seat >= 0 and BridgeCar ~= nil then
+        local wx, wy = nil, nil
+        pcall(function() wx, wy = BridgeCar.walkPoint(vehicle, seat) end)
+        if wx ~= nil and wy ~= nil then
+            local sq = nil
+            pcall(function()
+                sq = getCell():getGridSquare(math.floor(wx), math.floor(wy), math.floor(vehicle:getZ() + 0.01))
+            end)
+            if sq ~= nil and Bridge.standSquareOk(sq, body:getCurrentSquare()) then
+                stand = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
+            end
+        end
+        if stand == nil then
+            local sq = nil
+            pcall(function() sq = BridgeCar.doorSquare(vehicle, seat) end)
+            if sq ~= nil then stand = { x = sq:getX(), y = sq:getY(), z = sq:getZ() } end
+        end
+    end
+    if stand == nil then
+        local c = nil
+        pcall(function() c = vehicle:getAreaCenter(part:getArea()) end)
+        if c ~= nil then
+            stand = { x = math.floor(c:getX()), y = math.floor(c:getY()), z = math.floor(vehicle:getZ() + 0.01) }
+        end
+    end
+    return stand
 end
 
 
@@ -3960,7 +4010,12 @@ function BridgeTask.start(kind, targets, corpseDest, opts)
     local availScope = nil
     if kind == "washSink" then availScope = opts ~= nil and opts.scope or "self" end
     if def.available ~= nil and not def.available(Bridge.body, availScope) then
-        if kind == "fillWater" then
+    if kind == "gift" then
+        BridgeTask.gift = { item = nil }
+        local t = targets[1]
+        if type(t) == "table" and t.item ~= nil then BridgeTask.gift.item = t.item end
+    end
+    if kind == "fillWater" then
             if BridgeTask.chore ~= true then Bridge.speak("JobFillNothing") end
             return "unavailable"
         end
@@ -5760,7 +5815,13 @@ function BridgeTask.kinds.pryDoor.update(body)
     if target == nil then
         if #BridgeTask.queue == 0 then return BridgeTask.finish() end
         target = table.remove(BridgeTask.queue, 1)
-        if BridgeTask.resolvePryDoor(target) == nil then
+        local ok = false
+        if target.v ~= nil then
+            ok = BridgeTask.resolvePryVehicle(target) ~= nil
+        else
+            ok = BridgeTask.resolvePryDoor(target) ~= nil
+        end
+        if not ok then
             BridgeTask.info = "stale target"
             if #BridgeTask.queue == 0 then return BridgeTask.finish() end
             return true
@@ -5781,12 +5842,23 @@ function BridgeTask.kinds.pryDoor.update(body)
         BridgeTask.pryNoiseAt = nil
     end
 
-    local door = BridgeTask.resolvePryDoor(target)
-    if door == nil then
-        BridgeTask.info = "door no longer pryable"
-        BridgeTask.current = nil
-        if #BridgeTask.queue == 0 then return BridgeTask.finish() end
-        return true
+    local door, part, vehicle = nil, nil, nil
+    if target.v ~= nil then
+        part, vehicle = BridgeTask.resolvePryVehicle(target)
+        if part == nil then
+            BridgeTask.info = "vehicle door no longer pryable"
+            BridgeTask.current = nil
+            if #BridgeTask.queue == 0 then return BridgeTask.finish() end
+            return true
+        end
+    else
+        door = BridgeTask.resolvePryDoor(target)
+        if door == nil then
+            BridgeTask.info = "door no longer pryable"
+            BridgeTask.current = nil
+            if #BridgeTask.queue == 0 then return BridgeTask.finish() end
+            return true
+        end
     end
 
     local crowbar = BridgeTask.cachedTool(body, "crowbar", BridgeTask.findCrowbar, BridgeTask.toolOk)
@@ -5819,16 +5891,21 @@ function BridgeTask.kinds.pryDoor.update(body)
     end
     local stand = BridgeTask.openingStand
     if stand == nil then
-        local dsq, osq = nil, nil
-        pcall(function() dsq = door:getSquare() end)
-        pcall(function() osq = door:getOppositeSquare() end)
-        local pick = BridgeTask.doorNearSide(body, door) and dsq or osq
-        if pick ~= nil then stand = { x = pick:getX(), y = pick:getY(), z = pick:getZ() } end
+        if part ~= nil then
+            stand = BridgeTask.pryVehicleStand(body, vehicle, part)
+        else
+            local dsq, osq = nil, nil
+            pcall(function() dsq = door:getSquare() end)
+            pcall(function() osq = door:getOppositeSquare() end)
+            local pick = BridgeTask.doorNearSide(body, door) and dsq or osq
+            if pick ~= nil then stand = { x = pick:getX(), y = pick:getY(), z = pick:getZ() } end
+        end
         if stand == nil then stand = { x = target.x, y = target.y, z = target.z } end
         BridgeTask.openingStand = stand
     end
 
-    local walk, why = BridgeTask.walkTo(body, stand, BridgeTask.PRY_RANGE, nil, true)
+    local reach = part ~= nil and BridgeTask.PRY_VEHICLE_RANGE or BridgeTask.PRY_RANGE
+    local walk, why = BridgeTask.walkTo(body, stand, reach, nil, true)
     if walk == "unreachable" then return BridgeTask.dropTarget(why) end
     if walk == "walking" then return true end
 
@@ -5843,7 +5920,17 @@ function BridgeTask.kinds.pryDoor.update(body)
         BridgeTask.info = "prying"
     end
 
-    pcall(function() body:faceLocationF(target.x + 0.5, target.y + 0.5) end)
+    if part ~= nil then
+        local c = nil
+        pcall(function() c = vehicle:getAreaCenter(part:getArea()) end)
+        if c ~= nil then
+            pcall(function() body:faceLocationF(c:getX(), c:getY()) end)
+        else
+            pcall(function() body:faceLocationF(target.x + 0.5, target.y + 0.5) end)
+        end
+    else
+        pcall(function() body:faceLocationF(target.x + 0.5, target.y + 0.5) end)
+    end
 
     if BridgeTask.swingStart == nil then
         if (BridgeTask.animHold or 0) > 0 then
@@ -5926,22 +6013,43 @@ function BridgeTask.kinds.pryDoor.update(body)
     end)
 
     if success then
-        pcall(function()
-            door:setLocked(false)
-            door:setLockedByKey(false)
-        end)
-        if BridgeMove ~= nil and BridgeMove.openDoor ~= nil then
-            pcall(function() BridgeMove.openDoor(body, door) end)
+        if part ~= nil then
+            pcall(function() vehicle:playPartAnim(part, "Open") end)
+            if isClient() then
+                pcall(function()
+                    sendClientCommand(BridgeData.owner(), "Bridge", "pryVehicleDoor",
+                        { v = vehicle:getId(), part = part:getId(),
+                          x = target.x, y = target.y, z = target.z })
+                end)
+            else
+                pcall(function()
+                    part:getDoor():setLocked(false)
+                    part:getDoor():setOpen(true)
+                    vehicle:transmitPartDoor(part)
+                end)
+            end
+        else
+            pcall(function()
+                door:setLocked(false)
+                door:setLockedByKey(false)
+            end)
+            if BridgeMove ~= nil and BridgeMove.openDoor ~= nil then
+                pcall(function() BridgeMove.openDoor(body, door) end)
+            end
+            if isClient() then
+                pcall(function()
+                    sendClientCommand(BridgeData.owner(), "Bridge", "pryDoor",
+                        { x = target.x, y = target.y, z = target.z })
+                end)
+            end
         end
-        BridgeSound.sfx(body, BridgeTask.PRY_SOUND_SUCCESS)
+        if part ~= nil then
+            BridgeSound.sfx(body, BridgeTask.PRY_SOUND_VEHICLE)
+        else
+            BridgeSound.sfx(body, BridgeTask.PRY_SOUND_SUCCESS)
+        end
         pcall(function() addSound(body, target.x, target.y, target.z, BridgeTask.PRY_NOISE_RADIUS, 10) end)
         Bridge.speak("PrySuccess")
-        if isClient() then
-            pcall(function()
-                sendClientCommand(BridgeData.owner(), "Bridge", "pryDoor",
-                    { x = target.x, y = target.y, z = target.z })
-            end)
-        end
     else
         BridgeSound.sfx(body, BridgeTask.PRY_SOUND_FAIL)
         pcall(function() addSound(body, target.x, target.y, target.z, BridgeTask.PRY_NOISE_RADIUS, 10) end)
@@ -12535,6 +12643,38 @@ function BridgeTask.readStartReading(body, book, posture)
     print(string.format("[BridgeTask] read start kind=%s key=%s cat=%s pages=%d short=%s",
         tostring(BridgeTask.readKind), tostring(BridgeTask.readKey), tostring(BridgeTask.readCategory),
         tonumber(BridgeTask.readPages) or 0, tostring(BridgeTask.readShort)))
+end
+
+BridgeTask.kinds.gift = {}
+
+function BridgeTask.kinds.gift.available(body)
+    return true
+end
+
+function BridgeTask.kinds.gift.missing(body)
+    return nil
+end
+
+function BridgeTask.kinds.gift.update(body)
+    local g = BridgeTask.gift
+    if g == nil or g.item == nil then return BridgeTask.finish() end
+    local owned = false
+    pcall(function() owned = U.ownedByBody(body, g.item) == true end)
+    if not owned then
+        BridgeTask.info = "gift: item not hers"
+        return BridgeTask.finish()
+    end
+    pcall(function() BridgeSocial.received(g.item) end)
+    if BridgeInventory ~= nil and type(BridgeInventory.giftHanded) == "function" then
+        pcall(BridgeInventory.giftHanded, body, nil)
+    end
+    BridgeTask.doneCount = (BridgeTask.doneCount or 0) + 1
+    BridgeTask.info = "gift done"
+    return BridgeTask.finish()
+end
+
+function BridgeTask.kinds.gift.leave(body)
+    BridgeTask.gift = nil
 end
 
 BridgeTask.kinds.read = {}

@@ -9938,19 +9938,43 @@ function Bridge.floorPullTick(red)
                 end
             end
             if now - Bridge.floorMismatchSince >= CFG.MISMATCH.TICKS then
-                Bridge.floorPull = {
-                    fromZ = body:getZ(),
-                    fromX = body:getX(),
-                    fromY = body:getY(),
-                    kind = "floor",
-                    seenAt = now,
-                    endedAt = now,
-                    lastTryAt = nil,
-                    failedLogged = nil,
-                }
+                local route, down, ladder = nil, nil, nil
+                pcall(function()
+                    if BridgeLadder ~= nil and type(BridgeLadder.findRoute) == "function" then
+                        route, down, ladder = BridgeLadder.findRoute(body, math.floor(z))
+                    end
+                end)
+                if route ~= nil then
+                    Bridge.floorPull = {
+                        fromZ = body:getZ(),
+                        fromX = body:getX(),
+                        fromY = body:getY(),
+                        kind = "ladder",
+                        down = down,
+                        route = route,
+                        ladder = ladder,
+                        seenAt = now,
+                        endedAt = now,
+                        lastTryAt = nil,
+                        failedLogged = nil,
+                    }
+                    log(string.format("vertical: floor mismatch for %d ticks, ladder route down=%s (z=%.2f bodyZ=%.2f)",
+                        CFG.MISMATCH.TICKS, tostring(down), z, bodyZ or -1))
+                else
+                    Bridge.floorPull = {
+                        fromZ = body:getZ(),
+                        fromX = body:getX(),
+                        fromY = body:getY(),
+                        kind = "floor",
+                        seenAt = now,
+                        endedAt = now,
+                        lastTryAt = nil,
+                        failedLogged = nil,
+                    }
+                    log(string.format("vertical: floor mismatch for %d ticks, pulling her (z=%.2f bodyZ=%.2f stairs=%s walk60=%.2f)",
+                        CFG.MISMATCH.TICKS, z, bodyZ or -1, tostring(stairs), Bridge.walk60 or 0))
+                end
                 Bridge.floorMismatchSince = nil
-                log(string.format("vertical: floor mismatch for %d ticks, pulling her (z=%.2f bodyZ=%.2f stairs=%s walk60=%.2f)",
-                    CFG.MISMATCH.TICKS, z, bodyZ or -1, tostring(stairs), Bridge.walk60 or 0))
             end
         else
             Bridge.floorMismatchSince = nil

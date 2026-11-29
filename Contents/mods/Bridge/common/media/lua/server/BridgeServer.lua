@@ -3608,6 +3608,31 @@ end
 
 
 
+BridgeServer.Commands.pryVehicleDoor = function(player, args)
+    local body, sq = companionAtRelaxed(player, args, 6)
+    if body == nil or sq == nil then
+        log("pryVehicleDoor: no companion/square")
+        return
+    end
+    local v = tonumber(args.v)
+    if v == nil or type(args.part) ~= "string" or #args.part > 40 then return end
+    local vehicle = nil
+    pcall(function() vehicle = getVehicleById(v) end)
+    if vehicle == nil then return end
+    if dist(body, vehicle:getX(), vehicle:getY()) > 6 then return end
+    pcall(function()
+        local part = vehicle:getPartById(args.part)
+        if part == nil or part:getDoor() == nil or part:getInventoryItem() == nil then return end
+        local door = part:getDoor()
+        if door:isOpen() or not door:isLocked() then return end
+        door:setLocked(false)
+        door:setOpen(true)
+        vehicle:transmitPartDoor(part)
+        log("pryVehicleDoor " .. tostring(args.part) .. " on " .. tostring(v)
+            .. " for " .. tostring(player:getUsername()))
+    end)
+end
+
 BridgeServer.Commands.water = function(player, args)
     local x, y, z, amount = tonumber(args.x), tonumber(args.y), tonumber(args.z), tonumber(args.amount)
     if x == nil or y == nil or z == nil or amount == nil or amount <= 0 then return end

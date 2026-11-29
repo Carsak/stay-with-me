@@ -363,6 +363,7 @@ function BridgeRoute.reset()
     s.goal = nil
     s.stand = nil
     s.target = nil
+    s.spec = nil
     s.mode = nil
     s.stepTick = nil
     s.lastStatus = nil
@@ -2658,6 +2659,7 @@ function BridgeRoute.request(spec)
     pcall(function() targetSq = getCell():getGridSquare(tx, ty, tz) end)
     spec.targetSq = targetSq
     spec.sameFloor = targetSq == nil or math.floor(targetSq:getZ()) == math.floor(body:getZ())
+    state.spec = spec
     if switched then
         state.since = Bridge.time
         state.progressAt = Bridge.time
@@ -3788,6 +3790,11 @@ function BridgeRoute.step(body)
         return "walking"
     end
 
+    if state.spec == nil then
+        if BridgeMove.onPath() then BridgeMove.stopPath(body) end
+        BridgeRoute.lastStatus = "idle"
+        return "idle"
+    end
     BridgeRoute.jobPath(body, state.spec)
     BridgeRoute.lastStatus = "walking"
     return "walking"

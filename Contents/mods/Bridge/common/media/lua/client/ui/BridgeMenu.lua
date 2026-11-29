@@ -602,7 +602,9 @@ end
 local function buildActions(context, playerNum, env)
     local actions = actionsMenu(context)
     if env.mode == "rest" then
-        actions:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
+        if not BridgeData.menuShown(env.st, "wait") then
+            actions:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
+        end
     elseif env.inRange then
         actions:addOption(tr("Rest"), nil, BridgeMenu.onRest)
     end
@@ -2500,8 +2502,95 @@ end
 
 function BridgeMenu.onPryOpen(target)
     if BridgeTask == nil or target == nil then return end
-    local res = BridgeTask.start("pryDoor", { { x = target.x, y = target.y, z = target.z } })
+    local res = BridgeTask.start("pryDoor", { target })
     log("pry open from menu: " .. tostring(res))
+end
+
+local PRY_DOOR_IDS = { "DoorFrontLeft", "DoorFrontRight", "DoorRearLeft", "DoorRearRight", "DoorMiddleLeft", "DoorMiddleRight" }
+
+local function pryablePart(part)
+    if part == nil then return false end
+    local id = nil
+    pcall(function() id = part:getId() end)
+    if id == "EngineDoor" then return false end
+    local door = nil
+    pcall(function() door = part:getDoor() end)
+    if door == nil then return false end
+    local hasItem = false
+    pcall(function() hasItem = part:getInventoryItem() ~= nil end)
+    if not hasItem then return false end
+    local open, locked = true, false
+    pcall(function() open = door:isOpen() end)
+    pcall(function() locked = door:isLocked() end)
+    return (not open) and locked
+end
+
+function BridgeMenu.pryVehicleTarget(playerObj)
+    if playerObj == nil then return nil end
+    local vehicle = nil
+    pcall(function()
+        if ISVehicleMenu ~= nil and type(ISVehicleMenu.getVehicleToInteractWith) == "function" then
+            vehicle = ISVehicleMenu.getVehicleToInteractWith(playerObj)
+        end
+    end)
+    if vehicle == nil then
+        pcall(function() vehicle = IsoObjectPicker.Instance:PickVehicle(getMouseXScaled(), getMouseYScaled()) end)
+    end
+    if vehicle == nil then return nil end
+    local part = nil
+    pcall(function() part = vehicle:getUseablePart(playerObj) end)
+    if not pryablePart(part) then
+        part = nil
+        for _, id in ipairs(PRY_DOOR_IDS) do
+            local p = nil
+            pcall(function() p = vehicle:getPartById(id) end)
+            if pryablePart(p) then part = p break end
+        end
+    end
+    if part == nil then return nil end
+    local sq = nil
+    pcall(function() sq = vehicle:getSquare() end)
+    if sq == nil then return nil end
+    return { x = sq:getX(), y = sq:getY(), z = sq:getZ(),
+             v = vehicle:getId(), part = part:getId() }, vehicle, part
+end
+
+function BridgeMenu.pryVehicleSlice(playerObj)
+    if BridgeMenu.pryWheelOff == true then return end
+    if playerObj == nil or playerObj:getVehicle() ~= nil then return end
+    if Bridge == nil or Bridge.store == nil or not present() then return end
+    if BridgeTask == nil or BridgeTask.ENABLED ~= 1 or BridgeTask.PRY_ENABLED ~= 1 then return end
+    local target = BridgeMenu.pryVehicleTarget(playerObj)
+    if target == nil then return end
+    local menu = getPlayerRadialMenu(playerObj:getPlayerNum())
+    if menu == nil or menu:isEmpty() == true then return end
+    local crowbar = nil
+    pcall(function() crowbar = BridgeTask.findCrowbar(Bridge.body) end)
+    local icon = nil
+    if crowbar ~= nil then
+        pcall(function() icon = crowbar:getTex() end)
+    end
+    if icon == nil then
+        pcall(function() icon = getTexture("media/textures/weapons/1handed/Crowbar.png") end)
+    end
+    if icon == nil then
+        pcall(function() icon = getTexture("media/textures/RadialMenu/WorkDoorSubmenu.png") end)
+    end
+    if icon == nil then return end
+    local hasTool = crowbar ~= nil
+    local label = tr("PryOpen")
+    pcall(function() label = name() .. ": " .. tr("PryOpen") end)
+    if not hasTool then
+        menu:addSlice(label, icon, function()
+            pcall(function() Bridge.speakText(tr("Need_Crowbar")) end)
+        end)
+        return
+    end
+    if BridgeTask.active then
+        menu:addSlice(label, icon, nil)
+        return
+    end
+    menu:addSlice(label, icon, BridgeMenu.onPryOpen, target)
 end
 
 function BridgeMenu.onPryMenu(playerNum, context, worldobjects, test)
@@ -2509,24 +2598,30 @@ function BridgeMenu.onPryMenu(playerNum, context, worldobjects, test)
     if playerNum ~= nil and playerNum ~= 0 then return end
     if BridgeTask == nil or BridgeTask.ENABLED ~= 1 or BridgeTask.PRY_ENABLED ~= 1 then return end
     if not present() then return end
-    local door = doorUnder(worldobjects)
-    if door == nil then return end
-    if BridgeDoors ~= nil and BridgeLog ~= nil and BridgeLog.on() then
-        print("[BridgeDoors] pry " .. tostring(BridgeDoors.keyInfo(door, Bridge.body)))
-    end
-    local keyed = false
-    pcall(function() keyed = BridgeDoors ~= nil and BridgeDoors.hasKey(door, Bridge.body, true) == true end)
-    if keyed then return end
-    local sq = nil
-    pcall(function() sq = door:getSquare() end)
-    if sq == nil then return end
-    local target = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
-    local opt = addCompanion(context, door, tr("PryOpen"), target, BridgeMenu.onPryOpen)
-    if opt == nil then return end
+
     local hasTool = false
     pcall(function() hasTool = BridgeTask.findCrowbar(Bridge.body) ~= nil end)
-    if not hasTool or BridgeTask.active then opt.notAvailable = true end
-    if not hasTool then tip(opt, tr("Need_Crowbar")) end
+
+    local door = doorUnder(worldobjects)
+    if door ~= nil then
+        if BridgeDoors ~= nil and BridgeLog ~= nil and BridgeLog.on() then
+            print("[BridgeDoors] pry " .. tostring(BridgeDoors.keyInfo(door, Bridge.body)))
+        end
+        local keyed = false
+        pcall(function() keyed = BridgeDoors ~= nil and BridgeDoors.hasKey(door, Bridge.body, true) == true end)
+        if not keyed then
+            local sq = nil
+            pcall(function() sq = door:getSquare() end)
+            if sq ~= nil then
+                local target = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
+                local opt = addCompanion(context, door, tr("PryOpen"), target, BridgeMenu.onPryOpen)
+                if opt ~= nil then
+                    if not hasTool or BridgeTask.active then opt.notAvailable = true end
+                    if not hasTool then tip(opt, tr("Need_Crowbar")) end
+                end
+            end
+        end
+    end
 end
 
 local GENERIC_LOOT_ICON = "media/textures/WorldItems/CrateBasic.png"
@@ -3628,6 +3723,31 @@ end
 Events.OnFillWorldObjectContextMenu.Add(function(playerNum, context, worldobjects, test)
     if Bridge ~= nil and Bridge.claimMenuFix ~= nil then pcall(Bridge.claimMenuFix, playerNum, context, worldobjects, test) end
 end)
+
+pcall(function() require "Vehicles/ISUI/ISVehicleMenu" end)
+
+function BridgeMenu.installPryWheel()
+    if BridgeMenu.pryWheelWrapped == true then return true end
+    if ISVehicleMenu == nil or type(ISVehicleMenu.showRadialMenuOutside) ~= "function" then return false end
+    BridgeMenu.pryWheelWrapped = true
+    local vanillaOutside = ISVehicleMenu.showRadialMenuOutside
+    ISVehicleMenu.showRadialMenuOutside = function(playerObj, ...)
+        vanillaOutside(playerObj, ...)
+        local ok, err = pcall(BridgeMenu.pryVehicleSlice, playerObj)
+        if not ok then
+            BridgeMenu.pryWheelOff = true
+            warn("pry wheel slice disabled for this session: " .. tostring(err))
+        end
+    end
+    return true
+end
+
+BridgeMenu.installPryWheel()
+
+if Events ~= nil and Events.OnGameStart ~= nil then
+    Events.OnGameStart.Add(function() pcall(BridgeMenu.installPryWheel) end)
+end
+
 log("loaded")
 
 
