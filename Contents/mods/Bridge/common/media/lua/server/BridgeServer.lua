@@ -2011,6 +2011,13 @@ BridgeServer.Commands.state = function(player, args)
             changed = true
         end
     end
+    if args.eatUntil ~= nil then
+        local v = tonumber(args.eatUntil)
+        if v ~= nil and v >= 0 and (rec.eatUntil == nil or math.abs(rec.eatUntil - v) > 0.001) then
+            if v > 0 then rec.eatUntil = v else rec.eatUntil = nil end
+            changed = true
+        end
+    end
     if args.showerProgress ~= nil then
         local v = tonumber(args.showerProgress)
         if v ~= nil and v >= 0 then
@@ -5400,6 +5407,62 @@ BridgeServer.Commands.fetchSupply = function(player, args)
     if wantId == nil then return fail("no item") end
     local item, container = findHomeItem(rec, body, player, wantId)
     if item == nil or container == nil then return fail("not in home storage") end
+
+    if args.takeOne == true then
+        local full = nil
+        pcall(function() full = item:getFullType() end)
+        local singleType = "Base.CigaretteSingle"
+        local single = instanceItem(singleType)
+        if single == nil then return fail("no single item") end
+        local list = BridgeItems.decode(rec.items or "")
+        local r = BridgeItems.record(single, true)
+        flatten(r, nil, list)
+        local items = BridgeItems.encode(list)
+        if BridgeItems.overBlock() then return fail("carrying too much") end
+        if #BridgeItems.decode(items) ~= #list then return fail("snapshot full") end
+        local consumed = false
+        local ok, err = pcall(function()
+            local t = nil
+            pcall(function() t = item:getType() end)
+            if t == "CigarettePack" then
+                local uses = 0
+                pcall(function() uses = item:getCurrentUses() end)
+                uses = tonumber(uses) or 0
+                if uses > 1 then
+                    item:setCurrentUses(uses - 1)
+                    sendItemStats(item)
+                    consumed = true
+                elseif uses == 1 then
+                    container:Remove(item)
+                    sendRemoveItemFromContainer(container, item)
+                    consumed = true
+                end
+            else
+                container:Remove(item)
+                sendRemoveItemFromContainer(container, item)
+                consumed = true
+            end
+        end)
+        if not ok or not consumed then
+            log("fetchSupply: takeOne failed for " .. tostring(who) .. ": " .. tostring(err))
+            return fail("takeOne failed")
+        end
+        BridgeItems.set(rec, items)
+        rec.saved = 1
+        rec.iseq = (rec.iseq or 0) + 1
+        local oneId = nil
+        pcall(function() oneId = single:getID() end)
+        if oneId == nil or oneId == 0 then oneId = -(rec.iseq or 0) - 1 end
+        local got = {}
+        flatten(r, nil, got)
+        journalNote("G", who, rec, oneId, got)
+        transmit()
+        sendServerCommand(player, "Bridge", "gave",
+            { ids = { oneId }, recs = { r }, token = args.token, iseq = rec.iseq })
+        log(string.format("fetchSupply: took 1 cigarette from %s for %s, pack left in home storage",
+            tostring(full), tostring(who)))
+        return
+    end
 
     if args.breakCarton == true then
         local full = nil

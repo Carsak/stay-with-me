@@ -2100,7 +2100,7 @@ function BridgeWindow.neededSize()
                 + textW(FONT_BODY, readyText) + runW + PAD * 2)
         end
         local bw = 0
-        for _, key in ipairs({ "ChoreDebugReset", "ChoreDebugBlacklist", "ChoreDebugRescan", "ChoreDebugCancel" }) do
+        for _, key in ipairs({ "ChoreDebugRescan", "ChoreDebugCancel" }) do
             bw = math.max(bw, textW(FONT_BODY, tr(key)) + PAD * 2)
         end
         w = math.max(w, PAD * 3 + bw * 2)

@@ -885,7 +885,7 @@ function BridgeWeapon.canMove(body, inFight, stuck)
             if BridgeWeapon.redWalking() then why = "player walking" return end
         end
         if BridgeHeal ~= nil and BridgeHeal.active then why = "healing" return end
-        if BridgeWash ~= nil and BridgeWash.state ~= "idle" then why = "washing" return end
+        if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then why = "washing" return end
         if Bridge.pose ~= nil then why = "pose" return end
         if Bridge.mourning ~= nil then why = "mourning" return end
 
@@ -1085,7 +1085,7 @@ function BridgeWeapon.animStep(body)
     local cut = false
     pcall(function()
         local asn = tostring(body:getActionStateName())
-        cut = (BridgeHeal ~= nil and BridgeHeal.active) or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+        cut = (BridgeHeal ~= nil and BridgeHeal.active) or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             or Bridge.pose ~= nil or Bridge.mourning ~= nil
             or (asn ~= "idle" and asn ~= "bumped" and asn ~= "walktoward" and asn ~= "pathfind")
     end)
@@ -1208,7 +1208,7 @@ local function settle(body, want, instant)
             local handsBusy = false
             pcall(function()
                 handsBusy = Bridge.pose ~= nil or (BridgeHeal ~= nil and BridgeHeal.active)
-                    or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+                    or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             end)
             if handsBusy then
                 BridgeWeapon.freeSince = nil

@@ -246,6 +246,7 @@ BridgeFetch.NEEDS = {
         local t = nil
         pcall(function() t = it:getType() end)
         if t == "CigaretteSingle" or t == "CigaretteRolled" then return true end
+        if t == "CigaretteCarton" then return true end
         if t == "CigarettePack" then
             local uses = 0
             pcall(function() uses = it:getCurrentUses() end)
@@ -415,7 +416,7 @@ end
 local homeMemoAt, homeMemoKey, homeMemoOut = nil, nil, nil
 local HOME_TARGET_TTL = 120
 
-local function homeTargets(perFloorCap, totalCap)
+local function homeTargets(perFloorCap, totalCap, force)
     local h = nil
     pcall(function() h = BridgeHome ~= nil and BridgeHome.get() or nil end)
     if h == nil then return nil end
@@ -428,7 +429,7 @@ local function homeTargets(perFloorCap, totalCap)
     local now = Bridge.time or 0
     local ttl = HOME_TARGET_TTL
     if BridgePerf ~= nil and type(BridgePerf.age) == "function" then ttl = BridgePerf.age("homeTargets", HOME_TARGET_TTL) end
-    if homeMemoKey == key and homeMemoAt ~= nil and now - homeMemoAt < ttl then
+    if not force and homeMemoKey == key and homeMemoAt ~= nil and now - homeMemoAt < ttl then
         return homeMemoOut
     end
     local out, seen, bldCache = {}, {}, {}
@@ -696,11 +697,11 @@ function BridgeFetch.pullSeeds(kind, want)
 end
 
 
-function BridgeFetch.findItem(needId)
+function BridgeFetch.findItem(needId, force)
     local need = BridgeFetch.BY_ID[needId]
     local b = Bridge.body
     if need == nil or b == nil then return nil end
-    local targets = homeTargets()
+    local targets = homeTargets(nil, nil, force == true)
     if targets == nil then return nil end
     local bx, by, bz = nil, nil, nil
     pcall(function() bx, by, bz = b:getX(), b:getY(), math.floor(b:getZ()) end)
@@ -1031,9 +1032,70 @@ end
 function BridgeFetch.pull(needId)
     if not BridgeFetch.available() then return "unavailable" end
     if BridgeFetch.has(needId) then return "have" end
+    if needId == "cigarette" then return BridgeFetch.pullCigarette() end
     local item = BridgeFetch.findItem(needId)
     if item == nil then return "absent" end
     return BridgeFetch.pullItem(item, needId)
+end
+
+
+function BridgeFetch.pullCigarette()
+    local b = Bridge.body
+    local red = BridgeData.owner()
+    if b == nil or red == nil then return "unavailable" end
+    if BridgeTask == nil then return "unavailable" end
+    if BridgeTask.smokePick(b) ~= nil then return "have" end
+    local item = BridgeFetch.findItem("cigarette")
+    if item == nil then return "absent" end
+    local t = nil
+    pcall(function() t = item:getType() end)
+    if t ~= "CigarettePack" and t ~= "CigaretteCarton" then
+        return BridgeFetch.pullItem(item, "cigarette")
+    end
+    local dest = nil
+    pcall(function() dest = BridgeInventory.overflowDest(b, red, item, nil) end)
+    if dest == nil then return "noroom" end
+    if Bridge.mp then
+        local id = nil
+        pcall(function() id = item:getID() end)
+        if id == nil then return "failed" end
+        local ok = pcall(function()
+            sendClientCommand(red, "Bridge", "fetchSupply", { id = id, need = "cigarette", takeOne = true })
+        end)
+        if not ok then return "failed" end
+        log("requested one cigarette from home storage")
+        return "requested"
+    end
+    local single = nil
+    pcall(function() single = instanceItem("Base.CigaretteSingle") end)
+    if single == nil then return "absent" end
+    local added = false
+    pcall(function() added = dest:AddItem(single) ~= nil end)
+    if not added then return "noroom" end
+    local consumed = false
+    if t == "CigarettePack" then
+        local uses = 0
+        pcall(function() uses = item:getCurrentUses() end)
+        uses = tonumber(uses) or 0
+        if uses > 1 then
+            pcall(function() item:setCurrentUses(uses - 1) consumed = true end)
+        elseif uses == 1 then
+            local src = nil
+            pcall(function() src = item:getContainer() end)
+            if src ~= nil then pcall(function() src:Remove(item) consumed = true end) end
+        end
+    else
+        local src = nil
+        pcall(function() src = item:getContainer() end)
+        if src ~= nil then pcall(function() src:Remove(item) consumed = true end) end
+    end
+    if not consumed then
+        pcall(function() dest:Remove(single) end)
+        return "noroom"
+    end
+    pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
+    log("took one cigarette from a home pack, pack stays in storage")
+    return "moved"
 end
 
 

@@ -200,7 +200,7 @@ function BridgeFastForward.unsafe(b, near, anyFloor)
             job = true
             ffJob = (BridgeTask.kind == "chopTree" or BridgeTask.kind == "clearPlants"
                 or BridgeTask.kind == "cleanUp" or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "fillWater"
+                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "eat" or BridgeTask.kind == "fillWater"
                 or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
                 or BridgeTask.kind == "shower" or BridgeTask.kind == "bath" or BridgeTask.kind == "deposit"
                 or BridgeTask.kind == "lootArea" or BridgeTask.kind == "harvestCrops"
@@ -499,7 +499,7 @@ function BridgeFastForward.holdStand(b)
             and (BridgeTask.kind == "exercise" or BridgeTask.kind == "chopTree"
                 or BridgeTask.kind == "clearPlants" or BridgeTask.kind == "cleanUp"
                 or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "fillWater"
+                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "eat" or BridgeTask.kind == "fillWater"
                 or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
                 or BridgeTask.kind == "harvestCrops"
                 or BridgeTask.kind == "digFurrows" or BridgeTask.kind == "sowSeeds"
@@ -531,7 +531,7 @@ function BridgeFastForward.holdStand(b)
     local owned = false
     pcall(function()
         owned = (BridgeHeal ~= nil and (BridgeHeal.active or BridgeHeal.current ~= nil))
-            or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+            or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             or (BridgeInventory ~= nil and BridgeInventory.gestures ~= nil and BridgeInventory.gestures[1] ~= nil
                 and BridgeInventory.gestures[1].anim == bump)
 
@@ -754,7 +754,7 @@ function BridgeFastForward.tick()
             and (BridgeTask.kind == "exercise" or BridgeTask.kind == "chopTree"
                 or BridgeTask.kind == "clearPlants" or BridgeTask.kind == "cleanUp"
                 or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "fillWater"
+                or BridgeTask.kind == "washSink" or BridgeTask.kind == "brushTeeth" or BridgeTask.kind == "smoke" or BridgeTask.kind == "eat" or BridgeTask.kind == "fillWater"
                 or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
                 or BridgeTask.kind == "shower" or BridgeTask.kind == "bath" or BridgeTask.kind == "deposit"
                 or BridgeTask.kind == "lootArea" or BridgeTask.kind == "harvestCrops"

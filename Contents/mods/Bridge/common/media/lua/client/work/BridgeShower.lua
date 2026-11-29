@@ -130,9 +130,12 @@ function BridgeShower.setCooldown(rec, hours)
     if now == nil then return end
     local h = tonumber(hours) or BridgeShower.cooldownHours()
     local untilH = now + h
-    if rec ~= nil then rec.showerUntil = untilH end
+    if rec ~= nil then
+        rec.showerUntil = untilH
+        rec.bathUntil = untilH
+    end
     if Bridge ~= nil and Bridge.mp and BridgeData ~= nil and BridgeData.owner ~= nil then
-        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { showerUntil = untilH }) end)
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { showerUntil = untilH, bathUntil = untilH }) end)
     end
     log(string.format("set cooldown until %.2f (%.0fh)", untilH, h))
 end
@@ -179,7 +182,7 @@ end
 function BridgeShower.bathCooldownLeft(rec)
     rec = rec or (Bridge ~= nil and Bridge.store) or nil
     if rec == nil then return 0 end
-    local untilH = tonumber(rec.bathUntil)
+    local untilH = tonumber(rec.bathUntil) or tonumber(rec.showerUntil)
     local now = worldHours()
     if untilH == nil or now == nil then return 0 end
     local left = untilH - now
@@ -194,9 +197,12 @@ function BridgeShower.setBathCooldown(rec, hours)
     if now == nil then return end
     local h = tonumber(hours) or BridgeShower.bathCooldownHours()
     local untilH = now + h
-    if rec ~= nil then rec.bathUntil = untilH end
+    if rec ~= nil then
+        rec.bathUntil = untilH
+        rec.showerUntil = untilH
+    end
     if Bridge ~= nil and Bridge.mp and BridgeData ~= nil and BridgeData.owner ~= nil then
-        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { bathUntil = untilH }) end)
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { bathUntil = untilH, showerUntil = untilH }) end)
     end
     log(string.format("set bath cooldown until %.2f (%.0fh)", untilH, h))
 end
@@ -491,7 +497,21 @@ end
 
 
 function BridgeShower.showing()
-    return BridgeTask ~= nil and BridgeTask.active == true and BridgeTask.kind == "shower"
+    if BridgeTask == nil or BridgeTask.active ~= true then return false end
+    return BridgeTask.kind == "shower" or BridgeTask.kind == "bath"
+end
+
+function BridgeShower.inWater()
+    if BridgeTask == nil or BridgeTask.active ~= true then return false end
+    if BridgeTask.kind == "bath" then
+        local p = BridgeTask.bathPhase
+        return p == "in" or p == "soak" or p == "wash" or p == "out"
+    end
+    if BridgeTask.kind == "shower" then
+        local p = BridgeTask.showerPhase
+        return p == "mount" or p == "start" or p == "washing" or p == "stop"
+    end
+    return false
 end
 
 

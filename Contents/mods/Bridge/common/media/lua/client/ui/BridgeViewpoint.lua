@@ -52,7 +52,7 @@ local function iconFor(option)
         [BridgeMenu.onRest] = "rest",
         [BridgeMenu.onHome] = "wait",
         [BridgeMenu.onExercise] = "exercise",
-        [BridgeMenu.onWash] = "wash",
+
         [BridgeMenu.onEquip] = "equip",
         [BridgeMenu.onReport] = "talk",
         [BridgeMenu.onGoodbye] = "back",

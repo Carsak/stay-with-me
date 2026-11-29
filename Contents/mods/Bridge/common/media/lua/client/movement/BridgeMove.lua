@@ -1836,7 +1836,7 @@ function BridgeMove.staySitTick(body)
             busy = (BridgeTask ~= nil and BridgeTask.active)
                 or (BridgeFight ~= nil and BridgeFight.state ~= "idle")
                 or (BridgeHeal ~= nil and BridgeHeal.active)
-                or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+                or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
         end)
         local danger = false
         pcall(function() danger = BridgeTask ~= nil and BridgeTask.dangerNear ~= nil and BridgeTask.dangerNear(body) end)
@@ -3263,7 +3263,6 @@ local function pickWalkType(d)
     if running or d > RUN.DIST then return capRun("Run", d) end
 
     if BridgeMove.walkType == "Run" and d > RUN.STOP then return capRun("Run", d) end
-    if BridgeMove.slowDist > 0 and BridgeMove.redMoving and d < BridgeMove.slowDist then return "SlowWalk" end
     return "Walk"
 end
 

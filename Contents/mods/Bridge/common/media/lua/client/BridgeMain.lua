@@ -4416,7 +4416,7 @@ function Bridge.genderTaskBusy()
         if BridgeTask.kind == "shower" or BridgeTask.kind == "bath" then return true, "shower" end
         return true, "job"
     end
-    if BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return true, "shower" end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return true, "shower" end
     if BridgeHeal ~= nil and BridgeHeal.active == true then return true, "heal" end
     return false
 end
@@ -5328,7 +5328,7 @@ local function armedIdleBlocked(body, red)
     if BridgeMove.pathing or BridgeMove.moving or BridgeMove.steering or BridgeMove.redMoving then return true end
     if BridgeTask ~= nil and BridgeTask.active == true then return true end
     if BridgeHeal ~= nil and (BridgeHeal.active == true or BridgeHeal.current ~= nil) then return true end
-    if BridgeWash ~= nil and BridgeWash.state ~= "idle" then return true end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return true end
     if BridgeInventory ~= nil and BridgeInventory.gestures ~= nil and BridgeInventory.gestures[1] ~= nil then return true end
     if BridgeCar ~= nil and BridgeCar.state ~= "idle" then return true end
     if BridgeFastForward ~= nil and BridgeFastForward.active() then return true end
@@ -5457,10 +5457,6 @@ end
 
 local function readAsleep(r)
     return r ~= nil and r:isAsleep()
-end
-
-local function bodyWashUpdate(b)
-    return BridgeWash.update(b)
 end
 
 local function bodyFightUpdate(b)
@@ -6113,13 +6109,6 @@ local function updateZombieBody(body)
 
     pcall(function() BridgeMove.seatGuard(body) end)
     pcall(function() BridgeMove.staySitTick(body) end)
-
-    local okWash, washing = pcall(bodyWashUpdate, body)
-    if not okWash then BridgeWash.info = "error: " .. tostring(washing) Bridge.logError("wash", washing) end
-    if okWash and washing then
-        Bridge.pose = nil
-        return
-    end
 
 
 
@@ -7157,7 +7146,7 @@ CFG.SAFE_COMMANDS = { say = true, voice = true, quiet = true, come = true, follo
     exercise = true, endurance = true, exhaustion = true, skills = true, task = true, shower = true, bath = true, sound = true, meet = true,
     perf = true, gunstate = true, loscombatselftest = true, mourn = true, diag = true, events = true, logdump = true, farmdebug = true,
     look = true, take = true, sizeselftest = true, chores = true, choresselftest = true,
-    questsurvivorsselftest = true, questsurvivors = true, corpsespot = true, read = true, readselftest = true,
+    questsurvivorsselftest = true, questsurvivors = true, corpsespot = true, read = true, readselftest = true, eatreset = true,
     job = true, target = true, ["assert"] = true, scenario = true, wait = true, verbose = true, help = true, waitfor = true, shot = true, profile = true, give = true, wear = true }
 
 
@@ -8070,6 +8059,11 @@ function Bridge.run(line)
     if cmd == "readselftest" then
         if BridgeSkills == nil or type(BridgeSkills.readselftest) ~= "function" then return "readselftest: not loaded" end
         return BridgeSkills.readselftest()
+    end
+
+    if cmd == "eatreset" then
+        if BridgeTask == nil or type(BridgeTask.clearEatCooldown) ~= "function" then return "eatreset: not loaded" end
+        return BridgeTask.clearEatCooldown()
     end
 
     if cmd == "sizeselftest" then

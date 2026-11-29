@@ -432,6 +432,46 @@ function BridgeSkills.eligibleBooks(body)
     return out
 end
 
+function BridgeSkills.eligibleBooksFromHome(body)
+    body = body or Bridge.body
+    local out = {}
+    if body == nil then return out end
+    if BridgeFetch == nil or type(BridgeFetch.available) ~= "function" then return out end
+    local ok = false
+    pcall(function() ok = BridgeFetch.available() == true end)
+    if not ok then return out end
+    if BridgeDeposit == nil or type(BridgeDeposit.homeTargets) ~= "function" then return out end
+    local targets = nil
+    pcall(function() targets = BridgeDeposit.homeTargets() end)
+    if type(targets) ~= "table" then return out end
+    for ti = 1, #targets do
+        local t = targets[ti]
+        local cont = t ~= nil and t.cont or nil
+        if cont ~= nil then
+            local items = nil
+            pcall(function() items = cont:getItems() end)
+            if items ~= nil then
+                for i = 0, items:size() - 1 do
+                    local it = items:get(i)
+                    if it ~= nil then
+                        local carried = false
+                        pcall(function() carried = BridgeTask.readHasBook(body, it) == true end)
+                        if not carried then
+                            local info = nil
+                            pcall(function() info = BridgeSkills.readInfo(it) end)
+                            if info ~= nil and info.book == true and info.status == "ok" then
+                                out[#out + 1] = { item = it, info = info, cont = cont,
+                                    x = t.x, y = t.y, z = t.z }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 function BridgeSkills.debugBook()
     local out = {}
     local rec = Bridge.store

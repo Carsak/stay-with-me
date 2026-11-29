@@ -269,6 +269,15 @@ function BridgeRoute.stall(body, state, opts)
     return "stalled"
 end
 
+function BridgeRoute.roomIdOf(sq)
+    if sq == nil then return nil end
+    local id = nil
+    pcall(function()
+        if sq:getRoom() ~= nil then id = sq:getRoomID() end
+    end)
+    return id
+end
+
 function BridgeRoute.detour(body, x, y, z, state, opts)
     opts = opts or {}
     local bx, by = body:getX(), body:getY()
@@ -283,14 +292,22 @@ function BridgeRoute.detour(body, x, y, z, state, opts)
     local bodyToPlayer = red ~= nil and dist2d(bx, by, red:getX(), red:getY()) or nil
     state.detourSide = -(state.detourSide or 1)
     local bodyK, goalK = -1, -1
+    local bodyRoom, goalRoom = nil, nil
     if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
         pcall(function()
             local bsq = body:getCurrentSquare()
-            if bsq ~= nil then bodyK = BridgeDoors.enclosureKey(bsq) end
+            if bsq ~= nil then
+                bodyK = BridgeDoors.enclosureKey(bsq)
+                bodyRoom = BridgeRoute.roomIdOf(bsq)
+            end
             local gsq = cell:getGridSquare(math.floor(x), math.floor(y), gz)
-            if gsq ~= nil then goalK = BridgeDoors.enclosureKey(gsq) end
+            if gsq ~= nil then
+                goalK = BridgeDoors.enclosureKey(gsq)
+                goalRoom = BridgeRoute.roomIdOf(gsq)
+            end
         end)
     end
+    local inGoalRoom = bodyRoom ~= nil and goalRoom ~= nil and bodyRoom == goalRoom
     for _, s in ipairs({ state.detourSide, -state.detourSide }) do
         local px = math.floor(bx + (-ddy * s) * (opts.step or 1.6))
         local py = math.floor(by + (ddx * s) * (opts.step or 1.6))
@@ -298,11 +315,16 @@ function BridgeRoute.detour(body, x, y, z, state, opts)
         local free = false
         if cand ~= nil then pcall(function() free = cand:isFree(false) == true end) end
         local candK = -1
-        if cand ~= nil and BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
-            pcall(function() candK = BridgeDoors.enclosureKey(cand) end)
+        local candRoom = nil
+        if cand ~= nil then
+            if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+                pcall(function() candK = BridgeDoors.enclosureKey(cand) end)
+            end
+            candRoom = BridgeRoute.roomIdOf(cand)
         end
         local wrongEnclosure = (candK ~= -1 and candK ~= bodyK and candK ~= goalK)
             or (bodyK ~= -1 and bodyK == goalK and candK == -1)
+            or (inGoalRoom and candRoom ~= nil and candRoom ~= bodyRoom)
         local farther = false
         if red ~= nil and lineToPlayer and bodyToPlayer ~= nil then
             if dist2d(px + 0.5, py + 0.5, red:getX(), red:getY()) > bodyToPlayer + 0.6 then farther = true end
@@ -892,12 +914,12 @@ local function pickWalkType(d)
     end
     if running or d > 3.5 then return capRun("Run", d) end
     if BridgeMove.walkType == "Run" and d > 2.0 then return capRun("Run", d) end
-    if BridgeMove.slowDist > 0 and BridgeMove.redMoving and d < BridgeMove.slowDist then return "SlowWalk" end
     return "Walk"
 end
 
 local function pickSpeed(d)
     if BridgeMove.speedMode == "fixed" then return BridgeMove.fixedSpeed end
+    if BridgeMove.forcedWalk ~= nil then return 1.0 end
     if not BridgeMove.redMoving then return 1.0 end
     if d < 1.3 then return 0.8 end
     if d < 1.7 then return 0.88 end
@@ -1431,6 +1453,14 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                     tostring(plan.key), plan.near:getX(), plan.near:getY(),
                     plan.far:getX(), plan.far:getY(), tostring(bRoom), tostring(plan.nextRoom),
                     plan.dFar or -1))
+                log(sformat("opening roomdiag bsq=%d,%d bsqRoom=%s tsq=%d,%d tsqRoom=%s bRoom=%s tRoom=%s target=%s,%s spot=%s,%s",
+                    bsq:getX(), bsq:getY(), tostring(BridgeRoute.roomIdOf(bsq)),
+                    tsq:getX(), tsq:getY(), tostring(BridgeRoute.roomIdOf(tsq)),
+                    tostring(bRoom), tostring(tRoom),
+                    tostring(Bridge.target ~= nil and Bridge.target.x or "-"),
+                    tostring(Bridge.target ~= nil and Bridge.target.y or "-"),
+                    tostring(BridgeRoute.state.spot ~= nil and BridgeRoute.state.spot.x or "-"),
+                    tostring(BridgeRoute.state.spot ~= nil and BridgeRoute.state.spot.y or "-")))
                 if BridgeLog ~= nil and BridgeLog.on() then
                     ev("route.opening", { action = "interior", bK = bK, tK = tK, leaving = 0,
                         key = plan.key, near = { x = plan.near:getX(), y = plan.near:getY() },
@@ -2939,23 +2969,29 @@ function BridgeRoute.jobPath(body, spec)
         d = dist2d(body:getX(), body:getY(), t.x, t.y)
     end
     if gx ~= nil then
-        local wx, wy, wz = nil, nil, nil
-        pcall(function() wx, wy, wz = BridgeRoute.openingWay(body, gx, gy, gz) end)
-        if wx ~= nil then
-            gx, gy, gz = wx, wy, wz
-            BridgeRoute.logSrc("opening", { x = gx, y = gy, z = gz })
-            local ow = BridgeMove.openingWay
-            BridgeRoute.srcTag = ow ~= nil and (ow.skirt ~= nil and "opening:skirt" or (ow.arrived and "opening:far" or "opening:near")) or "opening"
+        local detourLive = state.detour ~= nil and Bridge.time <= (state.detour.expires or 0)
+        if detourLive then
+            BridgeRoute.logSrc("detour", { x = gx, y = gy, z = gz })
+            BridgeRoute.srcTag = "detour"
         else
-            local px, py, pz = nil, nil, nil
-            pcall(function() px, py, pz = BridgeRoute.gapGoal(body) end)
-            if px ~= nil then
-                gx, gy, gz = px, py, pz
-                BridgeRoute.logSrc("gap", { x = gx, y = gy, z = gz })
-                BridgeRoute.srcTag = "gap"
+            local wx, wy, wz = nil, nil, nil
+            pcall(function() wx, wy, wz = BridgeRoute.openingWay(body, gx, gy, gz) end)
+            if wx ~= nil then
+                gx, gy, gz = wx, wy, wz
+                BridgeRoute.logSrc("opening", { x = gx, y = gy, z = gz })
+                local ow = BridgeMove.openingWay
+                BridgeRoute.srcTag = ow ~= nil and (ow.skirt ~= nil and "opening:skirt" or (ow.arrived and "opening:far" or "opening:near")) or "opening"
             else
-                BridgeRoute.logSrc("direct", { x = gx, y = gy, z = gz })
-                BridgeRoute.srcTag = "direct"
+                local px, py, pz = nil, nil, nil
+                pcall(function() px, py, pz = BridgeRoute.gapGoal(body) end)
+                if px ~= nil then
+                    gx, gy, gz = px, py, pz
+                    BridgeRoute.logSrc("gap", { x = gx, y = gy, z = gz })
+                    BridgeRoute.srcTag = "gap"
+                else
+                    BridgeRoute.logSrc("direct", { x = gx, y = gy, z = gz })
+                    BridgeRoute.srcTag = "direct"
+                end
             end
         end
     end

@@ -1060,7 +1060,6 @@ BridgeData.CHORE_SET = {}
 for _, id in ipairs(BridgeData.CHORE_IDS) do BridgeData.CHORE_SET[id] = true end
 
 BridgeData.CHORE_DEFAULT_ON = {
-    tend = true, harvest = true, animals = true, troughs = true,
     clean = true, wash = true, shower = true, bath = true, exercise = true,
     sit = true, roam = true, deposit = true, closeWindows = true,
     corpses = true, read = true, brush = true,

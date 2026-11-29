@@ -18,8 +18,6 @@ local RUN_MARGIN = 14
 BridgeChoresTab.RUN_W = RUN_W
 
 local DEBUG_BUTTONS = {
-    { key = "reset", label = "ChoreDebugReset" },
-    { key = "blacklist", label = "ChoreDebugBlacklist" },
     { key = "rescan", label = "ChoreDebugRescan" },
     { key = "cancel", label = "ChoreDebugCancel" },
 }
@@ -80,7 +78,8 @@ local function debugMetrics(font)
     local fontH = getTextManager():getFontHeight(font)
     local lineH = fontH + 2
     local btnH = fontH + 8
-    return lineH, btnH, GAP + lineH + GAP + btnH * 2 + GAP
+    local rows = math.max(1, math.ceil(#DEBUG_BUTTONS / 2))
+    return lineH, btnH, GAP + lineH + GAP + btnH * rows + GAP
 end
 
 function BridgeChoresTab.heightFor(width)
@@ -130,12 +129,28 @@ function BridgeChoresList:doDrawItem(y, item, alt)
     if status ~= "" then
         self:drawText(status, statusX, y + (item.height - self.fontHgt) / 2, 0.82, 0.82, 0.72, 1, self.font)
     end
-    self:drawRectBorder(runX, by - 1, RUN_W, box + 2, 1, 0.55, 0.55, 0.55)
-    local run = tr("ChoreDebugRun")
-    local rw = 0
-    pcall(function() rw = getTextManager():MeasureStringX(self.font, run) end)
-    self:drawText(run, runX + (RUN_W - rw) / 2, y + (item.height - self.fontHgt) / 2, 0.85, 0.9, 0.75, 1, self.font)
+    local enabled = self:runEnabled(item)
+    if enabled then
+        self:drawRectBorder(runX, by - 1, RUN_W, box + 2, 1, 0.55, 0.55, 0.55)
+        local run = tr("ChoreDebugRun")
+        local rw = 0
+        pcall(function() rw = getTextManager():MeasureStringX(self.font, run) end)
+        self:drawText(run, runX + (RUN_W - rw) / 2, y + (item.height - self.fontHgt) / 2, 0.85, 0.9, 0.75, 1, self.font)
+    end
     return y + item.height
+end
+
+function BridgeChoresList:runEnabled(item)
+    if item == nil then return false end
+    if Bridge == nil or Bridge.mode ~= "home" then return false end
+    if BridgeChores == nil then return false end
+    if BridgeData ~= nil and BridgeData.choreOn(Bridge.store, item.id) ~= true then return false end
+    if type(BridgeChores.runnable) == "function" then
+        local ok = false
+        pcall(function() ok = BridgeChores.runnable(item.id) == true end)
+        return ok
+    end
+    return false
 end
 
 function BridgeChoresList:onMouseDown(x, y)
@@ -144,6 +159,7 @@ function BridgeChoresList:onMouseDown(x, y)
     local item = self.items[row]
     self.selected = row
     if x >= self:runZone() then
+        if not self:runEnabled(item) then return end
         pcall(function() getSoundManager():playUISound("UIActivateButton") end)
         local res = "debug not loaded"
         if BridgeChores ~= nil and type(BridgeChores.debugForce) == "function" then
@@ -235,7 +251,27 @@ function BridgeChoresTab:refreshStatuses()
         item.status = BridgeChores.status(item.id)
         if BridgeData ~= nil then item.on = BridgeData.choreOn(rec, item.id) == true end
     end
+    self:refreshButtons()
     self.refreshAt = Bridge ~= nil and Bridge.tick or 0
+end
+
+function BridgeChoresTab:refreshButtons()
+    if self.debugButtons == nil then return end
+    local inChores = Bridge ~= nil and Bridge.mode == "home" and BridgeChores ~= nil
+        and type(BridgeChores.isArmed) == "function" and BridgeChores.isArmed() == true
+    local running = inChores and type(BridgeChores.isRunning) == "function"
+        and BridgeChores.isRunning() == true
+    for i = 1, #self.debugButtons do
+        local btn = self.debugButtons[i]
+        local spec = DEBUG_BUTTONS[i]
+        if spec ~= nil then
+            if spec.key == "rescan" then
+                btn:setEnable(inChores)
+            elseif spec.key == "cancel" then
+                btn:setEnable(running)
+            end
+        end
+    end
 end
 
 function BridgeChoresTab:setDebug(text)

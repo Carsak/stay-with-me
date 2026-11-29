@@ -148,7 +148,7 @@ local function blocked(red, body)
     if combatNow() then return true end
     local busy = false
     pcall(function() busy = BridgeHeal ~= nil and BridgeHeal.active end)
-    pcall(function() busy = busy or (BridgeWash ~= nil and BridgeWash.state ~= "idle") end)
+    pcall(function() busy = busy or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy()) end)
     pcall(function() busy = busy or red:isAsleep() end)
     pcall(function() busy = busy or red:getVehicle() ~= nil end)
     if busy then return true end

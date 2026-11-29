@@ -297,5 +297,7 @@
     "Sandbox_StayWithMe_BathWaterUsage": "Bath water usage",
     "Sandbox_StayWithMe_BathWaterUsage_tooltip": "Water units consumed per bath. 0 makes baths cosmetic (no water used). Default: 10.",
     "Sandbox_StayWithMe_BathDuration": "Bath duration (in-game minutes)",
-    "Sandbox_StayWithMe_BathDuration_tooltip": "How long a bath soak takes in in-game minutes. Default: 30."
+    "Sandbox_StayWithMe_BathDuration_tooltip": "How long a bath soak takes in in-game minutes. Default: 30.",
+    "Sandbox_StayWithMe_EatCooldown": "Eat cooldown (hours)",
+    "Sandbox_StayWithMe_EatCooldown_tooltip": "Hours before the companion will eat again. 0 lets her eat whenever she wants. Default: 3."
 }

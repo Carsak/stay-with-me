@@ -819,7 +819,7 @@ local function startBlocker(b, stuck)
         if BridgeWeapon ~= nil and BridgeWeapon.redWalking ~= nil and BridgeWeapon.redWalking()
             and not BridgeInventory.transferPending(b) then why = "player walking" return end
         if BridgeHeal ~= nil and (BridgeHeal.active or BridgeHeal.current ~= nil) then why = "healing" return end
-        if BridgeWash ~= nil and BridgeWash.state ~= "idle" then why = "washing" return end
+        if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then why = "washing" return end
         if BridgeWeapon ~= nil and BridgeWeapon.busy ~= nil and BridgeWeapon.busy() then why = "weapon move" return end
         local asn = tostring(b:getActionStateName())
         local walking = asn == "walktoward" or asn == "pathfind"
@@ -3824,6 +3824,7 @@ end
 function BridgeInventory.readOnHer(item)
     if BridgeTask == nil or type(BridgeTask.start) ~= "function" then return end
     if item == nil then return end
+    if not BridgeInventory.itemReachable(item) then return end
     local body = Bridge.body
     local owned = false
     pcall(function() owned = BridgeTask.readHasBook ~= nil and BridgeTask.readHasBook(body, item) end)
@@ -3992,8 +3993,45 @@ function BridgeInventory.onFill(playerNum, context, items)
             smokeable = (t == "CigaretteSingle" or t == "CigaretteRolled" or t == "CigarettePack")
         end)
         if smokeable then
-            rin:addOption(label("MenuSmoke"), item, BridgeInventory.smokeOnHer)
+            local opt = rin:addOption(label("MenuSmoke"), item, BridgeInventory.smokeOnHer)
             smokeAdded = true
+            if not BridgeInventory.itemReachable(item) then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_TooFar")
+                opt.toolTip = t
+            end
+        end
+    end
+
+    local eatAdded = false
+    if #list == 1 and BridgeTask ~= nil and BridgeTask.EAT_ENABLED == 1 then
+        local item = list[1]
+        local isFood = false
+        pcall(function() isFood = item:IsFood() == true end)
+        if isFood then
+            local why = nil
+            pcall(function() why = BridgeTask.eatRefusal(item) end)
+            local cd = 0
+            pcall(function() cd = BridgeTask.eatCooldownLeft(nil) end)
+            local opt = rin:addOption(label("MenuEat"), item, BridgeInventory.eatOnHer)
+            eatAdded = true
+            if not BridgeInventory.itemReachable(item) then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_TooFar")
+                opt.toolTip = t
+            elseif why ~= nil then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_Say_" .. why)
+                opt.toolTip = t
+            elseif cd > 0 then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_EatCooldownTip", string.format("%.0fh", cd))
+                opt.toolTip = t
+            end
         end
     end
 
@@ -4018,7 +4056,12 @@ function BridgeInventory.onFill(playerNum, context, items)
                     pcall(function() e = BridgeLight.at(Bridge.body) end)
                     if e ~= nil and e.dark == true then dark = true end
                 end
-                if dark then
+                if not BridgeInventory.itemReachable(item) then
+                    opt.notAvailable = true
+                    local tip = ISInventoryPaneContextMenu.addToolTip()
+                    tip.description = getText("IGUI_NotAlone_TooFar")
+                    opt.toolTip = tip
+                elseif dark then
                     opt.notAvailable = true
                     local tip = ISInventoryPaneContextMenu.addToolTip()
                     tip.description = getText("IGUI_NotAlone_ReadTooDark")
@@ -4047,8 +4090,19 @@ function BridgeInventory.onFill(playerNum, context, items)
         pcall(BridgeInventory.giftOption, rin, b, player, list)
     end
 
-    if rin.numOptions <= 1 and not smokeAdded then return end
-    local opt = context:addOptionOnTop(parentName)
+    if rin.numOptions <= 1 and not smokeAdded and not eatAdded then return end
+    local eatName = nil
+    if #list == 1 then
+        pcall(function()
+            local it = list[1]
+            if it:IsFood() then eatName = it:getCustomMenuOption() or getText("ContextMenu_Eat") end
+        end)
+    end
+    local opt = nil
+    if eatName ~= nil and context:getOptionFromName(eatName) ~= nil then
+        opt = context:insertOptionAfter(eatName, parentName)
+    end
+    if opt == nil then opt = context:addOptionOnTop(parentName) end
     context:addSubMenu(opt, rin)
 end
 
@@ -4415,8 +4469,40 @@ local WAIT_TICKS = 300
 local LATE_TICKS = 3600
 
 
+function BridgeInventory.itemReachable(item)
+    if item == nil then return false end
+    local body = Bridge ~= nil and Bridge.body or nil
+    if body == nil then return false end
+    local owned = false
+    pcall(function()
+        owned = BridgeTask ~= nil and BridgeTask.U ~= nil
+            and BridgeTask.U.ownedByBody(body, item) == true
+    end)
+    if owned then return true end
+    local cont = nil
+    pcall(function() cont = item:getContainer() end)
+    if cont == nil then return false end
+    local sq = nil
+    pcall(function()
+        local p = cont:getParent()
+        if p ~= nil then sq = p:getSquare() end
+        if sq == nil then sq = cont:getSourceGrid() end
+    end)
+    if sq == nil then return false end
+    local reach = (BridgeTask ~= nil and BridgeTask.LOOT_RANGE or 1.45) + 0.6
+    local ok = false
+    pcall(function()
+        local dx = body:getX() - (sq:getX() + 0.5)
+        local dy = body:getY() - (sq:getY() + 0.5)
+        ok = (dx * dx + dy * dy) <= reach * reach
+            and math.abs(body:getZ() - sq:getZ()) < 1.5
+    end)
+    return ok
+end
+
 function BridgeInventory.smokeOnHer(item)
     if BridgeTask == nil or BridgeTask.start == nil then return end
+    if not BridgeInventory.itemReachable(item) then return end
     local body = Bridge.body
     local owned = false
     pcall(function() owned = BridgeTask.smokeOwned ~= nil and BridgeTask.smokeOwned(body, item) end)
@@ -4433,6 +4519,14 @@ function BridgeInventory.smokeOnHer(item)
         end
     end
     BridgeTask.start("smoke", { { item = item } })
+end
+
+
+function BridgeInventory.eatOnHer(item)
+    if BridgeTask == nil or type(BridgeTask.start) ~= "function" then return end
+    if item == nil then return end
+    if not BridgeInventory.itemReachable(item) then return end
+    BridgeTask.start("eat", { { item = item } })
 end
 
 

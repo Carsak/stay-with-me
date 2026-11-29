@@ -429,7 +429,7 @@ function BridgeAnim.reason()
     if inCar then return "Companion is in a vehicle" end
     local busy = false
     pcall(function() busy = BridgeHeal ~= nil and BridgeHeal.active == true end)
-    pcall(function() busy = busy or (BridgeWash ~= nil and BridgeWash.state ~= "idle") end)
+    pcall(function() busy = busy or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy()) end)
     pcall(function() busy = busy or (BridgeFight ~= nil and (BridgeFight.target ~= nil or BridgeFight.state ~= "idle")) end)
     if busy then return "Companion is busy" end
     local ready = playerReady(body)

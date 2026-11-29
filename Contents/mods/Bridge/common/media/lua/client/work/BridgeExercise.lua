@@ -347,7 +347,7 @@ end
 
 
 local function hardBusy()
-    if BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return true end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return true end
     if BridgeHeal ~= nil and BridgeHeal.active == true then return true end
     if BridgeFight ~= nil then
         if BridgeFight.target ~= nil then return true end

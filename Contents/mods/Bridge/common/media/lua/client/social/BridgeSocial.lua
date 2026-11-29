@@ -234,7 +234,7 @@ local function gesture(anim, raw, force)
     if BridgeFastForward ~= nil and BridgeFastForward.active() then return end
 
     local busy = false
-    pcall(function() busy = BridgeHeal.active or BridgeWash.state ~= "idle" or BridgeWeapon.isOut(body) end)
+    pcall(function() busy = BridgeHeal.active or BridgeWash.busy ~= nil and BridgeWash.busy() or BridgeWeapon.isOut(body) end)
 
     pcall(function() if #BridgeInventory.gestures > 0 or BridgeWeapon.busy() then busy = true end end)
 
@@ -792,6 +792,13 @@ local function itemRotten(item)
         if type(age) == "number" and type(off) == "number" and age > off then return true end
     end
     return false
+end
+BridgeSocial.itemRotten = itemRotten
+
+function BridgeSocial.isRawMeat(item)
+    if item == nil then return false end
+    if mcall(item, "isCooked") ~= false then return false end
+    return nameHas(item, "Meat", "Fish", "Chicken", "Beef", "Pork", "Venison", "Rabbit")
 end
 
 
@@ -1439,10 +1446,7 @@ function BridgeSocial.receivePool(item)
         if nameHas(item, "Candy", "Chocolate", "Crisps", "Granola", "Gum", "Cookie", "Coffee", "Cigarette", "Snack") then
             return "ReceiveTreat"
         end
-        if mcall(item, "isCooked") == false
-            and nameHas(item, "Meat", "Fish", "Chicken", "Beef", "Pork", "Venison", "Rabbit") then
-            return "ReceiveRaw"
-        end
+        if BridgeSocial.isRawMeat(item) then return "ReceiveRaw" end
         return "ReceiveFood"
     end
 
@@ -2386,7 +2390,7 @@ function BridgeSocial.update(body)
     pcall(function() asleep = red:isAsleep() end)
     if asleep then return end
 
-    local calm = BridgeFight.state == "idle" and BridgeFight.target == nil and BridgeWash.state == "idle"
+    local calm = BridgeFight.state == "idle" and BridgeFight.target == nil and not (BridgeWash.busy ~= nil and BridgeWash.busy())
         and not BridgeHeal.active and not zombiesNear(12)
 
 

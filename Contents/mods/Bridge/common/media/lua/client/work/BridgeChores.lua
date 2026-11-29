@@ -1,5 +1,5 @@
 -- Home chores brain. Policy only: every action starts an existing owner
--- (BridgeTask, BridgeWash, BridgeShower, BridgeExercise) and movement reuses
+-- (BridgeTask, BridgeShower, BridgeExercise) and movement reuses
 -- Bridge.target / BridgeMove. No second walker, timer, or state machine for a
 -- job that already owns one.
 
@@ -12,9 +12,10 @@ local TTL_OCCUPIED_MS = 45 * 1000
 local TTL_EMPTY_MS = 5 * 60 * 1000
 local TTL_DOOR_EMPTY_MS = 5 * 1000
 local DECISION_GAP = 1 * FLOOR
-local IDLE_GAP = 30 * FLOOR
-local ROAM_DWELL = 2 * FLOOR
+local IDLE_GAP = 75 * FLOOR
+local ROAM_DWELL = 25 * FLOOR
 local SIT_DWELL = 120 * FLOOR
+local RESUME_HOME_DELAY = 7 * FLOOR
 local STUCK = 120 * FLOOR
 local START_FAIL = 3 * 60 * FLOOR
 local START_FAIL_CAP = 2 * 60 * 60 * FLOOR
@@ -111,6 +112,7 @@ end
 function BridgeChores.arm()
     if S.armed then return end
     S.armed = true
+    S.resumeHomeAt = nil
     S.scanBootDone = false
     S.scanReady = false
     S.seatReady = false
@@ -129,10 +131,13 @@ end
 
 function BridgeChores.disarm()
     S.armed = false
+    S.resumeHomeAt = nil
 end
 
 local MANUAL_STOP_HOURS = 3
 local MANUAL_STOP_TIME = MANUAL_STOP_HOURS * 60 * 60 * FLOOR
+local ABORT_RETRY_HOURS = 0.25
+local ABORT_RETRY_TIME = ABORT_RETRY_HOURS * 60 * 60 * FLOOR
 local KIND_ROW = {
     tendCrops = "tend", harvestCrops = "harvest",
     tendAnimals = "animals", animalCare = "animals", petAnimals = "animals",
@@ -167,6 +172,19 @@ function BridgeChores.noteManualStop(kind)
         pcall(BridgeExercise.setCooldown, Bridge.store, MANUAL_STOP_HOURS)
     end
     log("manual stop cooldown " .. tostring(id) .. " " .. tostring(MANUAL_STOP_HOURS) .. "h")
+end
+
+function BridgeChores.noteAbort(kind)
+    local id = KIND_ROW[kind]
+    if id == nil then return end
+    local now = Bridge.time or 0
+    S.cooldown[id] = nil
+    S.retry[id] = now + ABORT_RETRY_TIME
+    S.statusCache[id] = nil
+    S.nextDecisionAt = now + DECISION_GAP
+    S.nextIdleAt = now + IDLE_GAP
+    if id == "roam" then S.forceRoam = false end
+    log("abort retry " .. tostring(id) .. " " .. tostring(ABORT_RETRY_HOURS) .. "h")
 end
 
 function BridgeChores.noteSeat(x, y, z)
@@ -794,8 +812,10 @@ local function finishJobRow()
     if r == nil then return end
     local done = (BridgeTask.doneCount or 0) - (r.done0 or 0)
     local fail = BridgeTask.failCount or 0
+    local cancelled = BridgeTask.cancelled == true
     local succeeded = done > 0
-    if r.idle == true and fail == 0 and not (r.row == "deposit" and done <= 0) then succeeded = true end
+    if r.idle == true and fail == 0 and not cancelled and not (r.row == "deposit" and done <= 0) then succeeded = true end
+    if cancelled then succeeded = false end
     if succeeded then
         startOk(r.row)
         local row = ROWS[r.row]
@@ -870,22 +890,19 @@ local function watch(body)
     if r == nil then return false end
 
     if r.idle == true and r.row == "wash" then
-        if BridgeWash == nil or BridgeWash.state == "idle" then
-            local info = BridgeWash ~= nil and tostring(BridgeWash.info or "") or ""
+        if BridgeTask == nil or BridgeTask.active ~= true then
+            local done = (BridgeTask.doneCount or 0) - (r.done0 or 0)
+            local cancelled = BridgeTask.cancelled == true
             S.running = nil
-            if string.sub(info, 1, 4) == "done" then
+            if done > 0 and not cancelled then
                 finishIdleRow("wash", true)
-            elseif info == "stopped: zombie" then
-                S.nextDecisionAt = (Bridge.time or 0) + DECISION_GAP
-                S.nextIdleAt = (Bridge.time or 0) + IDLE_GAP
-                log("wash stopped by zombie")
             else
                 finishIdleRow("wash", false)
             end
             return false
         end
         if (Bridge.time or 0) - (r.changedAt or Bridge.time) > STUCK * 2 then
-            pcall(function() BridgeWash.stop("chores-stuck") end)
+            pcall(function() BridgeTask.cancel("chores-stuck") end)
             finishIdleRow("wash", false)
             return false
         end
@@ -1448,14 +1465,25 @@ local function idleBook(body)
     if BridgeSkills == nil or type(BridgeSkills.eligibleBooks) ~= "function" then return nil end
     local list = nil
     pcall(function() list = BridgeSkills.eligibleBooks(body) end)
-    if type(list) ~= "table" then return nil end
-    for i = 1, #list do
-        local e = list[i]
-        local info = e ~= nil and e.info or nil
-        local status = info ~= nil and info.status or nil
-        if e ~= nil and e.item ~= nil and type(e.item.getNumberOfPages) == "function"
-                and status ~= "read" and status ~= "too_hard" and status ~= "obsolete" then
-            return e.item
+    if type(list) == "table" then
+        for i = 1, #list do
+            local e = list[i]
+            local info = e ~= nil and e.info or nil
+            local status = info ~= nil and info.status or nil
+            if e ~= nil and e.item ~= nil and type(e.item.getNumberOfPages) == "function"
+                    and status ~= "read" and status ~= "too_hard" and status ~= "obsolete" then
+                return { item = e.item, src = nil }
+            end
+        end
+    end
+    if BridgeSkills == nil or type(BridgeSkills.eligibleBooksFromHome) ~= "function" then return nil end
+    local home = nil
+    pcall(function() home = BridgeSkills.eligibleBooksFromHome(body) end)
+    if type(home) ~= "table" then return nil end
+    for i = 1, #home do
+        local e = home[i]
+        if e ~= nil and e.item ~= nil then
+            return { item = e.item, src = e.cont, x = e.x, y = e.y, z = e.z }
         end
     end
     return nil
@@ -1482,6 +1510,15 @@ local function brushSinkTarget(body, h)
         end
     end
     return nil
+end
+
+local function fetchHas(id)
+    if BridgeFetch == nil or type(BridgeFetch.findItem) ~= "function" then return false end
+    local got = false
+    pcall(function() got = BridgeFetch.findItem(id) ~= nil end)
+    if got then return true end
+    pcall(function() got = BridgeFetch.findItem(id, true) ~= nil end)
+    return got
 end
 
 local function idleAvailable(id, body, h)
@@ -1531,14 +1568,10 @@ local function idleAvailable(id, body, h)
         if BridgeTask == nil or BridgeTask.SMOKE_ENABLED ~= 1 then return false end
         if BridgeTask.smokeReady() ~= true then return false end
         if BridgeTask.smokePick(body) == nil then
-            local fetchable = BridgeFetch ~= nil and BridgeFetch.findItem ~= nil
-                and BridgeFetch.findItem("cigarette") ~= nil
-            if not fetchable then return false end
+            if not fetchHas("cigarette") then return false end
         end
         if select(1, BridgeTask.smokeFireSource(body)) == nil then
-            local fetchable = BridgeFetch ~= nil and BridgeFetch.findItem ~= nil
-                and BridgeFetch.findItem("lighter") ~= nil
-            if not fetchable then return false end
+            if not fetchHas("lighter") then return false end
         end
         return true
     end
@@ -1551,7 +1584,6 @@ local function startIdle(id, body, h, now, force)
         local dirty = 0
         pcall(function() dirty = BridgeWash.dirtyParts(body, "self") end)
         if force ~= true and dirty < WASH_MIN_DIRTY then return false, "clean" end
-        local res = nil
         local z0 = bodyZ(body)
         local floors = BridgeHome.includedFloors(h, BridgeHome.allFloorsOn())
         if type(floors) ~= "table" or #floors == 0 then floors = { z0 } end
@@ -1562,16 +1594,48 @@ local function startIdle(id, body, h, now, force)
         for i = 1, #floors do
             if floors[i] ~= z0 then ordered[#ordered + 1] = floors[i] end
         end
-        local chosen = nil
+        local targets = {}
+        local seen = {}
         for i = 1, #ordered do
             local r = rectFor(h, ordered[i])
             local list = {}
             pcall(function() list = BridgeWash.waterList(body, nil, nil, r) end)
-            if #list > 0 then chosen = r break end
+            for j = 1, #list do
+                local entry = list[j]
+                local o = entry ~= nil and entry.o or nil
+                local sq = nil
+                if o ~= nil then pcall(function() sq = o:getSquare() end) end
+                if sq ~= nil then
+                    local key = sq:getX() .. ":" .. sq:getY() .. ":" .. sq:getZ()
+                    if not seen[key] then
+                        seen[key] = true
+                        local avail = 0
+                        pcall(function() avail = BridgeWash.waterUnits(o) or 0 end)
+                        local need = 0
+                        pcall(function() need = BridgeWash.waterNeeded(body, false, "self") or 0 end)
+                        if avail > 0 and (need <= 0 or avail >= need) then
+                            targets[#targets + 1] = { x = sq:getX(), y = sq:getY(), z = sq:getZ(), sink = o }
+                        end
+                    end
+                end
+            end
         end
-        pcall(function() res = BridgeWash.start("chores", nil, nil, chosen or rectFor(h, z0), force == true, force ~= true) end)
-        if res == "going to wash" then
-            S.running = { row = "wash", idle = true, startedAt = now, changedAt = now }
+        if #targets == 0 then
+            if Bridge ~= nil and type(Bridge.speak) == "function" then
+                pcall(Bridge.speak, "NoWater")
+            end
+            return false, "no water"
+        end
+        local res = nil
+        pcall(function()
+            res = BridgeTask.start("washSink", targets, nil,
+                { scope = "self", chore = force ~= true, choreRow = "wash" })
+        end)
+        if res == "started" then
+            startOk("wash")
+            S.running = { row = "wash", kind = "washSink", idle = true, startedAt = now,
+                done0 = BridgeTask.doneCount or 0, need = 1, changedAt = now, sig = nil,
+                jobId = BridgeTask.jobId }
             return true, "started"
         end
         startFail("wash", res)
@@ -1685,6 +1749,11 @@ local function startIdle(id, body, h, now, force)
 
     if id == "roam" then
         local spot = pickRoam(body, h)
+        if spot == nil then
+            local bs = nil
+            pcall(function() bs = body:getCurrentSquare() end)
+            if bs ~= nil then spot = { x = bs:getX(), y = bs:getY(), z = bs:getZ() } end
+        end
         if spot == nil then return false, "no spot" end
         local res = nil
         pcall(function()
@@ -1704,9 +1773,24 @@ local function startIdle(id, body, h, now, force)
     if id == "read" then
         local book = idleBook(body)
         if book == nil then return false, "no book" end
+        if book.src ~= nil then
+            local pulled = nil
+            pcall(function()
+                if BridgeFetch ~= nil and type(BridgeFetch.pullItem) == "function" then
+                    pulled = BridgeFetch.pullItem(book.item, "book")
+                end
+            end)
+            if pulled == "requested" then
+                S.waiting = { row = "read", kind = "read", idle = true, since = now, need = 1 }
+                return true, "fetching"
+            end
+            if pulled ~= "moved" and pulled ~= "have" then
+                return false, "no book"
+            end
+        end
         local res = nil
         pcall(function()
-            res = BridgeTask.start("read", { { item = book } }, nil,
+            res = BridgeTask.start("read", { { item = book.item } }, nil,
                 { chore = force ~= true, choreRow = "read" })
         end)
         if res == "started" then
@@ -1755,14 +1839,10 @@ local function startIdle(id, body, h, now, force)
         if force ~= true and BridgeTask.smokeReady() ~= true then return false, "cooldown" end
         local pick = BridgeTask.smokePick(body)
         if pick == nil then
-            local fetchable = BridgeFetch ~= nil and BridgeFetch.findItem ~= nil
-                and BridgeFetch.findItem("cigarette") ~= nil
-            if not fetchable then return false, "no smoke" end
+            if not fetchHas("cigarette") then return false, "no smoke" end
         end
         if select(1, BridgeTask.smokeFireSource(body)) == nil then
-            local fetchable = BridgeFetch ~= nil and BridgeFetch.findItem ~= nil
-                and BridgeFetch.findItem("lighter") ~= nil
-            if not fetchable then return false, "no lighter" end
+            if not fetchHas("lighter") then return false, "no lighter" end
         end
         local res = nil
         pcall(function()
@@ -1841,6 +1921,10 @@ local function idleTargets(body, h)
         if started then return end
         table.remove(cands, pickIdx)
     end
+    if on("roam") then
+        local ok = startIdle("roam", body, h, now)
+        if ok then return end
+    end
     S.nextIdleAt = now + IDLE_GAP
 end
 
@@ -1850,7 +1934,11 @@ local function threat(body)
     if tick >= (S.dangerTick or 0) + 6 then
         S.dangerTick = tick
         local danger = false
-        pcall(function() danger = BridgeTask.dangerNear(body) == true end)
+        if BridgeTask.active == true then
+            danger = BridgeTask.danger == true
+        else
+            pcall(function() danger = BridgeTask.dangerNear(body) == true end)
+        end
         S.danger = danger
     end
     return S.danger == true
@@ -1880,6 +1968,7 @@ local function breakIdle(body)
     end
     if broke then
         S.nextDecisionAt = (Bridge.time or 0) + DECISION_GAP
+        S.resumeHomeAt = (Bridge.time or 0) + RESUME_HOME_DELAY
         log("idle broken by danger")
     end
 end
@@ -1887,7 +1976,7 @@ end
 local function eligible(body)
     if BridgeTask == nil or BridgeTask.dangerNear == nil then return false end
     if Bridge.drivable ~= nil and Bridge.drivable() ~= true then return false end
-    if BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return false end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return false end
     if BridgeHeal ~= nil and BridgeHeal.active == true then return false end
     if BridgeCar ~= nil and BridgeCar.state ~= nil and BridgeCar.state ~= "idle" then return false end
     if BridgeFight ~= nil and (BridgeFight.target ~= nil or (BridgeFight.state or "idle") ~= "idle") then return false end
@@ -1970,6 +2059,7 @@ local function cancelRunning(reason, now)
             pcall(function() BridgeTask.cancel(reason) end)
         end
         if r.row == "roam" then S.forceRoam = false end
+        if r.idle == true then S.lastIdle = r.row end
     end
     S.running, S.waiting = nil, nil
     S.stopPending = nil
@@ -2018,6 +2108,24 @@ end
 
 function BridgeChores.tick(body)
     if Bridge == nil or BridgeData == nil or Bridge.store == nil or body == nil then return end
+    if S.resumeHomeAt ~= nil and Bridge.mode == "follow" then
+        local now = Bridge.time or 0
+        if now >= S.resumeHomeAt then
+            local danger = false
+            pcall(function() danger = BridgeTask ~= nil and BridgeTask.dangerNear ~= nil
+                and BridgeTask.dangerNear(body) == true end)
+            if danger then
+                S.resumeHomeAt = now + RESUME_HOME_DELAY
+            else
+                S.resumeHomeAt = nil
+                if Bridge.setMode ~= nil then
+                    local res = Bridge.setMode("home")
+                    log("resume home " .. tostring(res))
+                end
+            end
+        end
+        return
+    end
     if Bridge.mode ~= "home" then
         if S.waiting ~= nil and BridgeTask ~= nil and BridgeTask.pendingStart ~= nil
                 and BridgeTask.pendingStart.kind == S.waiting.kind then
@@ -2170,43 +2278,51 @@ local function supplyStatus(missing)
     return tr("ChoreNoSupply")
 end
 
-local function computeStatus(id)
-    if id == nil or not BridgeData.CHORE_SET[id] then return tr("ChoreOff") end
+local function computeStatus(id, out)
+    local function no(text)
+        if out ~= nil then out.runnable = false end
+        return text
+    end
+    local function yes(text)
+        if out ~= nil then out.runnable = true end
+        return text
+    end
+    if id == nil or not BridgeData.CHORE_SET[id] then return no(tr("ChoreOff")) end
     pruneBlacklist()
     local h = home()
-    if h == nil then return tr("ChoreNoHome") end
-    if not S.armed then return tr("ChoreOff") end
-    if not on(id) then return tr("ChoreOff") end
+    if h == nil then return no(tr("ChoreNoHome")) end
+    if not S.armed then return no(tr("ChoreOff")) end
+    if not on(id) then return no(tr("ChoreOff")) end
     local row = ROWS[id]
-    if row ~= nil and row.group ~= nil and not shown(row.group) then return tr("ChoreOff") end
+    if row ~= nil and row.group ~= nil and not shown(row.group) then return no(tr("ChoreOff")) end
     if id == "corpses" then
         local spot = BridgeData.corpseSpotOf(Bridge.store)
-        if spot == nil then return tr("ChoreNoPile") end
+        if spot == nil then return no(tr("ChoreNoPile")) end
         local sq = nil
         pcall(function() sq = getCell():getGridSquare(spot.x, spot.y, spot.z) end)
-        if sq == nil then return tr("ChoreNoPile") end
+        if sq == nil then return no(tr("ChoreNoPile")) end
     end
-    if S.running ~= nil and S.running.row == id then return tr("ChoreRunning") end
+    if S.running ~= nil and S.running.row == id then return no(tr("ChoreRunning")) end
     local now = Bridge.time or 0
     if now < cooldownUntil(id) then
-        return tr("ChoreCooldown", string.format("%.1f", (cooldownUntil(id) - now) / (3600 * FLOOR)))
+        return no(tr("ChoreCooldown", string.format("%.1f", (cooldownUntil(id) - now) / (3600 * FLOOR))))
     end
     if id == "deposit" then
         local marks = 0
         if BridgeDeposit ~= nil and type(BridgeDeposit.markedCount) == "function" then
             pcall(function() marks = BridgeDeposit.markedCount() end)
         end
-        if marks <= 0 then return tr("ChoreNoMarked") end
+        if marks <= 0 then return no(tr("ChoreNoMarked")) end
         local n = 0
         if BridgeDeposit ~= nil and type(BridgeDeposit.storableItems) == "function" then
             local body = Bridge.body or BridgeData.owner()
             if body ~= nil then pcall(function() n = #BridgeDeposit.storableItems(body) end) end
         end
-        if n <= 0 then return tr("ChoreNone") end
+        if n <= 0 then return no(tr("ChoreNone")) end
         if now < retryUntil(id) then
-            return tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR)))
+            return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
         end
-        return tr("ChoreReady", n)
+        return yes(tr("ChoreReady", n))
     end
     if row ~= nil and row.idle == true then
         local rec = Bridge.store
@@ -2216,61 +2332,61 @@ local function computeStatus(id)
             if body ~= nil and BridgeWash ~= nil and BridgeWash.dirtyParts ~= nil then
                 pcall(function() dirty = BridgeWash.dirtyParts(body, "self") end)
             end
-            if dirty < WASH_MIN_DIRTY then return tr("ChoreCleanSelf") end
+            if dirty < WASH_MIN_DIRTY then return no(tr("ChoreCleanSelf")) end
         elseif id == "shower" then
             local tabas = false
             pcall(function() tabas = BridgeShower ~= nil and BridgeShower.isTabas() == true end)
-            if not tabas then return tr("ChoreNoShower") end
+            if not tabas then return no(tr("ChoreNoShower")) end
             local cd = sharedBathCooldownLeft()
-            if cd > 0 then return tr("ChoreCooldown", string.format("%.1f", cd)) end
+            if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
         elseif id == "bath" then
             local tabas = false
             pcall(function() tabas = BridgeBath ~= nil and BridgeBath.active() == true end)
-            if not tabas then return tr("ChoreNoBath") end
+            if not tabas then return no(tr("ChoreNoBath")) end
             local cd = sharedBathCooldownLeft()
-            if cd > 0 then return tr("ChoreCooldown", string.format("%.1f", cd)) end
+            if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
         elseif id == "exercise" then
             local cd = 0
             pcall(function() cd = BridgeExercise.cooldownLeft(rec) end)
-            if cd > 0 then return tr("ChoreCooldown", string.format("%.1f", cd)) end
+            if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
             local tired = false
             pcall(function() tired = BridgeExercise.fatigue() > BridgeExercise.START_MAX_FATIGUE end)
-            if tired then return tr("ChoreTired") end
+            if tired then return no(tr("ChoreTired")) end
         elseif id == "read" then
-            if body == nil or idleBook(body) == nil then return tr("ChoreNoBook") end
+            if body == nil or idleBook(body) == nil then return no(tr("ChoreNoBook")) end
         elseif id == "brush" then
             local cd = 0
             pcall(function() cd = BridgeTask.brushCooldownLeft(rec) end)
-            if cd > 0 then return tr("ChoreCooldown", string.format("%.1f", cd)) end
-            if body == nil then return tr("ChoreNoBrush") end
+            if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
+            if body == nil then return no(tr("ChoreNoBrush")) end
             if BridgeTask.brushItem(body) == nil
                     and not (BridgeFetch ~= nil and BridgeFetch.findItem ~= nil and BridgeFetch.findItem("toothbrush") ~= nil) then
-                return tr("ChoreNoBrush")
+                return no(tr("ChoreNoBrush"))
             end
-            if brushSinkTarget(body, h) == nil then return tr("ChoreNoSink") end
+            if brushSinkTarget(body, h) == nil then return no(tr("ChoreNoSink")) end
         elseif id == "smoke" then
             local cd = 0
             pcall(function() cd = BridgeTask.smokeCooldownLeft(rec) end)
-            if cd > 0 then return tr("ChoreCooldown", string.format("%.1f", cd)) end
-            if body == nil then return tr("ChoreNoSmoke") end
+            if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
+            if body == nil then return no(tr("ChoreNoSmoke")) end
             if BridgeTask.smokePick(body) == nil
-                    and not (BridgeFetch ~= nil and BridgeFetch.findItem ~= nil and BridgeFetch.findItem("cigarette") ~= nil) then
-                return tr("ChoreNoSmoke")
+                    and not fetchHas("cigarette") then
+                return no(tr("ChoreNoSmoke"))
             end
             if select(1, BridgeTask.smokeFireSource(body)) == nil
-                    and not (BridgeFetch ~= nil and BridgeFetch.findItem ~= nil and BridgeFetch.findItem("lighter") ~= nil) then
-                return tr("ChoreNoSmoke")
+                    and not fetchHas("lighter") then
+                return no(tr("ChoreNoSmoke"))
             end
         end
         if now < retryUntil(id) then
-            return tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR)))
+            return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
         end
-        return tr("ChoreEnabled")
+        return yes(tr("ChoreIdleReady"))
     end
     local kind = choreKind(id)
-    if kind == nil then return tr("ChoreOff") end
+    if kind == nil then return no(tr("ChoreOff")) end
     local sh = S.scan[id]
-    if sh == nil or sh.ready ~= true then return tr("ChoreScan") end
+    if sh == nil or sh.ready ~= true then return no(tr("ChoreScan")) end
     local list = filterList(id, sh.list, h, currentZ())
     local black, blackUntil = 0, 0
     for i = 1, #sh.list do
@@ -2283,7 +2399,7 @@ local function computeStatus(id)
     local blackMin = string.format("%.0f", math.max(0, blackUntil - now) / (60 * FLOOR))
     if #list == 0 then
         if #sh.list > 0 and black >= #sh.list then
-            return tr("ChoreUnreachable", blackMin)
+            return no(tr("ChoreUnreachable", blackMin))
         end
         if #sh.list > 0 then
             local blocked = false
@@ -2292,22 +2408,22 @@ local function computeStatus(id)
                 local _, _, tz = targetPos(sh.list[i])
                 if tz ~= nil and tz ~= z and not floorReachable(h, z, tz) then blocked = true break end
             end
-            if blocked then return tr("ChoreNoStairs") end
+            if blocked then return no(tr("ChoreNoStairs")) end
         end
-        return tr("ChoreNone")
+        return no(tr("ChoreNone"))
     end
     if black >= #sh.list then
-        return tr("ChoreUnreachable", blackMin)
+        return no(tr("ChoreUnreachable", blackMin))
     end
     if BridgeFetch ~= nil and type(BridgeFetch.jobMissing) == "function" then
         local missing = nil
         pcall(function() missing = BridgeFetch.jobMissing(kind, list) end)
-        if type(missing) == "table" and #missing > 0 then return supplyStatus(missing) end
+        if type(missing) == "table" and #missing > 0 then return no(supplyStatus(missing)) end
     end
     if now < retryUntil(id) then
-        return tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR)))
+        return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
     end
-    return tr("ChoreReady", #list)
+    return yes(tr("ChoreReady", #list))
 end
 
 function BridgeChores.status(id)
@@ -2315,9 +2431,57 @@ function BridgeChores.status(id)
     local now = nowMs()
     local hit = S.statusCache[id]
     if hit ~= nil and (now - (hit.at or 0)) < 2000 then return hit.text end
-    local text = computeStatus(id)
-    S.statusCache[id] = { at = now, text = text }
+    local out = {}
+    local text = computeStatus(id, out)
+    S.statusCache[id] = { at = now, text = text, runnable = out.runnable == true }
     return text
+end
+
+function BridgeChores.runnable(id)
+    if type(id) ~= "string" then return false end
+    local now = nowMs()
+    local hit = S.statusCache[id]
+    if hit == nil or (now - (hit.at or 0)) >= 2000 then
+        local out = {}
+        local text = computeStatus(id, out)
+        hit = { at = now, text = text, runnable = out.runnable == true }
+        S.statusCache[id] = hit
+    end
+    return hit.runnable == true
+end
+
+function BridgeChores.cooldownLeft(id)
+    local now = Bridge.time or 0
+    local cd = math.max(0, cooldownUntil(id) - now)
+    local rt = math.max(0, retryUntil(id) - now)
+    if rt > cd then cd = rt end
+    local hours = cd / (3600 * FLOOR)
+    if id == "shower" or id == "bath" then
+        local shared = 0
+        pcall(function() shared = sharedBathCooldownLeft() end)
+        if shared > hours then hours = shared end
+    elseif id == "smoke" and BridgeTask ~= nil and type(BridgeTask.smokeCooldownLeft) == "function" then
+        local smoke = 0
+        pcall(function() smoke = tonumber(BridgeTask.smokeCooldownLeft(Bridge.store)) or 0 end)
+        if smoke > hours then hours = smoke end
+    elseif id == "brush" and BridgeTask ~= nil and type(BridgeTask.brushCooldownLeft) == "function" then
+        local brush = 0
+        pcall(function() brush = tonumber(BridgeTask.brushCooldownLeft(Bridge.store)) or 0 end)
+        if brush > hours then hours = brush end
+    elseif id == "exercise" and BridgeExercise ~= nil and type(BridgeExercise.cooldownLeft) == "function" then
+        local ex = 0
+        pcall(function() ex = tonumber(BridgeExercise.cooldownLeft(Bridge.store)) or 0 end)
+        if ex > hours then hours = ex end
+    end
+    return hours
+end
+
+function BridgeChores.isRunning()
+    return S.running ~= nil
+end
+
+function BridgeChores.isArmed()
+    return S.armed == true
 end
 
 function BridgeChores.diag()
@@ -2437,7 +2601,7 @@ function BridgeChores.debugCancel()
     local r = S.running
     local w = S.waiting
     local active = BridgeTask ~= nil and BridgeTask.active == true
-    local washing = BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle"
+    local washing = BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy()
     local pending = BridgeTask ~= nil and BridgeTask.pendingStart ~= nil
     local activeKind = active and BridgeTask ~= nil and BridgeTask.kind or nil
     local had = r ~= nil or w ~= nil or active or washing or pending
@@ -2472,6 +2636,7 @@ function BridgeChores.debugForce(id, index)
     if type(id) ~= "string" or not BridgeData.CHORE_SET[id] then return "bad chore: " .. tostring(id) end
     if Bridge == nil or Bridge.store == nil then return "not ready" end
     if Bridge.mode ~= "home" then return "not home" end
+    if BridgeData.choreOn(Bridge.store, id) ~= true then return "chore off" end
     BridgeChores.arm()
     if BridgeTask == nil then return "task not loaded" end
     local row0 = ROWS[id]
@@ -2488,7 +2653,7 @@ function BridgeChores.debugForce(id, index)
         end
     end
     local active = BridgeTask.active == true
-    local washing = BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle"
+    local washing = BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy()
     local pending = BridgeTask.pendingStart ~= nil
     if active or washing or pending or S.running ~= nil or S.waiting ~= nil then
         local runningRow = S.running ~= nil and S.running.row or nil
@@ -2561,7 +2726,18 @@ function BridgeChores.debugForce(id, index)
             if one == nil then return "bad target: " .. tostring(index) end
             list = { one }
         end
-        if #list == 0 then return "no targets" end
+        if #list == 0 then
+            local key = nil
+            if id == "clean" then key = "JobNoStains"
+            elseif id == "corpses" then key = "JobNoCorpses"
+            elseif id == "closeWindows" then key = "JobNoWindowsClose"
+            elseif id == "closeCurtains" then key = "JobNoCurtainsClose"
+            end
+            if key ~= nil and Bridge ~= nil and type(Bridge.speak) == "function" then
+                pcall(Bridge.speak, key)
+            end
+            return "no targets"
+        end
         local dest = nil
         if id == "corpses" then dest = BridgeData.corpseSpotOf(Bridge.store) end
         ok, res = startRow(body, { row = id, kind = kind, list = list, need = #list, dest = dest }, h, false, false)
@@ -2578,7 +2754,7 @@ function BridgeChores.debugNext()
     BridgeChores.arm()
     if BridgeTask == nil then return "task not loaded" end
     if BridgeTask.active == true or BridgeTask.pendingStart ~= nil
-            or (BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle")
+            or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             or S.running ~= nil or S.waiting ~= nil then
         BridgeChores.debugCancel()
     end
@@ -2685,8 +2861,9 @@ function BridgeChores.selftest()
     check("clean string", clean.harvest, nil, fails, checks)
     check("clean tend", clean.tend, false, fails, checks)
     check("clean yard", clean.yard, true, fails, checks)
-    check("choreOn default on", BridgeData.choreOn({}, "tend"), true, fails, checks)
+    check("choreOn default on", BridgeData.choreOn({}, "clean"), true, fails, checks)
     check("choreOn default off", BridgeData.choreOn({}, "yard"), false, fails, checks)
+    check("tend default off", BridgeData.choreOn({}, "tend"), false, fails, checks)
     check("deposit registered", BridgeData.CHORE_SET.deposit, true, fails, checks)
     check("deposit default on", BridgeData.choreOn({}, "deposit"), true, fails, checks)
     check("closeWindows registered", BridgeData.CHORE_SET.closeWindows, true, fails, checks)

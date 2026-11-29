@@ -437,10 +437,6 @@ function BridgeMenu.onEquip(playerNum)
     if BridgeEquip ~= nil and type(BridgeEquip.toggle) == "function" then BridgeEquip.toggle(playerNum) end
 end
 
-function BridgeMenu.onWash()
-    BridgeWash.start("menu")
-end
-
 function BridgeMenu.onExercise()
     if BridgeExercise == nil or type(BridgeExercise.start) ~= "function" then return end
     local function go()
@@ -2136,13 +2132,24 @@ local function rinInObject(context, obj)
     return nil
 end
 
-local function addInObject(context, obj, label, target, fn)
+local function choresBusy()
+    if Bridge == nil or Bridge.mode ~= "home" then return false end
+    if BridgeChores == nil or type(BridgeChores.isArmed) ~= "function" then return false end
+    local armed = false
+    pcall(function() armed = BridgeChores.isArmed() == true end)
+    return armed
+end
+BridgeMenu.choresBusy = choresBusy
+
+local function addInObject(context, obj, label, target, fn, allowInChores)
     local menu = rinInObject(context, obj)
     if menu == nil then return nil end
     local existing = nil
     pcall(function() existing = menu:getOptionFromName(label) end)
     if existing ~= nil then return existing end
-    return menu:addOption(label, target, fn)
+    local opt = menu:addOption(label, target, fn)
+    if allowInChores ~= true and choresBusy() then opt.notAvailable = true end
+    return opt
 end
 
 local function rinTopMenu(context)
@@ -2250,8 +2257,8 @@ function BridgeMenu.onAnimalMenu(playerNum, context, animalsList, test)
     end
 end
 
-local function addCompanion(context, obj, label, target, fn)
-    return addInObject(context, obj, label, target, fn)
+local function addCompanion(context, obj, label, target, fn, allowInChores)
+    return addInObject(context, obj, label, target, fn, allowInChores)
 end
 
 function BridgeMenu.onTreeMenu(playerNum, context, worldobjects, test)
@@ -2776,14 +2783,14 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     if seat == nil then return end
 
     if BridgeTask.isSeated ~= nil and BridgeTask.isSeated() then
-        addCompanion(context, seat, tr("StandUp"), nil, BridgeMenu.onSitStandUp)
+        addCompanion(context, seat, tr("StandUp"), nil, BridgeMenu.onSitStandUp, true)
         local isCouch = false
         pcall(function() isCouch = BridgeTask.layTarget ~= nil and BridgeTask.layTarget(seat) == true end)
         if not isCouch then
             if BridgeTask.sitSleep == true then
-                addCompanion(context, seat, tr("Wake"), nil, BridgeMenu.onSitWake)
+                addCompanion(context, seat, tr("Wake"), nil, BridgeMenu.onSitWake, true)
             else
-                addCompanion(context, seat, tr("Sleep"), nil, BridgeMenu.onSitSleep)
+                addCompanion(context, seat, tr("Sleep"), nil, BridgeMenu.onSitSleep, true)
             end
         end
         if BridgeTask.READ_TEST == true and BridgeTask.sitRead then
@@ -2793,7 +2800,7 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     end
 
     if BridgeTask.active and BridgeTask.kind == "sit" then
-        addCompanion(context, seat, tr("CancelTask"), nil, BridgeMenu.onCancelTask)
+        addCompanion(context, seat, tr("CancelTask"), nil, BridgeMenu.onCancelTask, true)
         return
     end
 
@@ -2960,16 +2967,16 @@ function BridgeMenu.onLayMenu(playerNum, context, worldobjects, test)
     if bed == nil then return end
 
     if BridgeTask.isLying ~= nil and BridgeTask.isLying() then
-        addCompanion(context, bed, tr("GetUp"), nil, BridgeMenu.onLayGetUp)
+        addCompanion(context, bed, tr("GetUp"), nil, BridgeMenu.onLayGetUp, true)
         local asleep = false
         pcall(function() asleep = BridgeTask.laySleep == true end)
-        addCompanion(context, bed, tr(asleep and "Wake" or "Sleep"), nil, BridgeMenu.onLaySleep)
+        addCompanion(context, bed, tr(asleep and "Wake" or "Sleep"), nil, BridgeMenu.onLaySleep, true)
         bedDesignation(context, bed)
         return
     end
 
     if BridgeTask.active and BridgeTask.kind == "lay" then
-        addCompanion(context, bed, tr("CancelTask"), nil, BridgeMenu.onCancelTask)
+        addCompanion(context, bed, tr("CancelTask"), nil, BridgeMenu.onCancelTask, true)
         bedDesignation(context, bed)
         return
     end
