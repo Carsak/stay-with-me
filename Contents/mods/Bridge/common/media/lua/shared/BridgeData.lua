@@ -1053,7 +1053,7 @@ end
 
 BridgeData.CHORE_IDS = {
     "tend", "harvest", "animals", "troughs", "clean", "yard", "chop", "deposit",
-    "closeWindows", "closeCurtains", "corpses",
+    "closeWindows", "closeCurtains", "lightsOn", "lightsOff", "corpses",
     "wash", "shower", "bath", "exercise", "sit", "read", "brush", "smoke", "roam",
 }
 BridgeData.CHORE_SET = {}
@@ -1073,6 +1073,7 @@ BridgeData.CHORE_LABELS = {
     exercise = "ChoreExercise", sit = "ChoreSit", roam = "ChoreRoam",
     closeWindows = "ChoreCloseWindows",
     closeCurtains = "ChoreCloseCurtains",
+    lightsOn = "ChoreLightsOn", lightsOff = "ChoreLightsOff",
     corpses = "ChoreCorpses", read = "ChoreRead", brush = "ChoreBrush", smoke = "ChoreSmoke",
 }
 
@@ -1101,6 +1102,59 @@ function BridgeData.choreOn(rec, id)
         if v == true or v == false then return v end
     end
     return BridgeData.CHORE_DEFAULT_ON[id] == true
+end
+
+
+BridgeData.LIGHT_DEFAULT = { lightsOn = { from = 19, to = 7 }, lightsOff = { from = 7, to = 19 } }
+
+
+local function cleanHour(v)
+    local n = tonumber(v)
+    if n == nil or n ~= n then return nil end
+    n = math.floor(n)
+    if n < 0 then n = 0 end
+    if n > 23 then n = 23 end
+    return n
+end
+
+
+function BridgeData.cleanLightHours(value)
+    if type(value) ~= "table" then return nil end
+    local out = {}
+    for _, id in ipairs({ "lightsOn", "lightsOff" }) do
+        local sub = value[id]
+        if type(sub) == "table" then
+            local from = cleanHour(sub.from)
+            local to = cleanHour(sub.to)
+            if from ~= nil and to ~= nil then out[id] = { from = from, to = to } end
+        end
+    end
+    if out.lightsOn == nil and out.lightsOff == nil then return nil end
+    return out
+end
+
+
+function BridgeData.lightHoursOf(rec)
+    local out = {}
+    for _, id in ipairs({ "lightsOn", "lightsOff" }) do
+        local def = BridgeData.LIGHT_DEFAULT[id]
+        out[id] = { from = def.from, to = def.to }
+    end
+    local clean = nil
+    if type(rec) == "table" then clean = BridgeData.cleanLightHours(rec.lightHours) end
+    if clean ~= nil then
+        for id, sub in pairs(clean) do out[id] = { from = sub.from, to = sub.to } end
+    end
+    return out
+end
+
+
+function BridgeData.lightWindowOf(rec, id)
+    if id ~= "lightsOn" and id ~= "lightsOff" then return nil, nil end
+    local hours = BridgeData.lightHoursOf(rec)
+    local sub = hours[id]
+    if sub == nil then return nil, nil end
+    return sub.from, sub.to
 end
 
 

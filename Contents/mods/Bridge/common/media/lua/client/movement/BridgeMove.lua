@@ -554,8 +554,11 @@ function BridgeMove.stopPath(body)
         pf:reset()
         body:setPath2(nil)
     end)
-    if BridgeMove.steering then
-        pcall(function() body:setMoving(false) end)
+    if BridgeMove.steering or BridgeMove.pathing then
+        pcall(function()
+            body:setMoving(false)
+            body:setVariable("bMoving", false)
+        end)
         BridgeMove.steering = false
     end
     BridgeMove.pathing = false
@@ -3520,7 +3523,7 @@ DOOR.BACK = 180
 
 DOOR.PASSED = 0.5
 DOOR.EDGE = 0.4
-DOOR.REACH = 2.3
+DOOR.REACH = 3.2
 DOOR.BACK_OFF = 1.2
 local OWN_BEHIND = 4.0
 local OWN_AT_DOOR = 3.0
@@ -3551,10 +3554,6 @@ function BridgeMove.rememberDoor(body, door, kind, cells, north)
     if not keep and BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "openDoors" then
         keep = true
         BridgeMove.keepOpenDoors[door] = true
-    end
-    if not keep and BridgeTask ~= nil and BridgeTask.active
-            and BridgeMove.openingWay ~= nil and BridgeMove.openingWay.obj == door then
-        keep = true
     end
     rec.keepOpen = keep
     rec.edge = north and cells[1].y or cells[1].x
@@ -3778,8 +3777,37 @@ function DOOR.closeWait(rec, body, passed)
     return wait
 end
 
+function BridgeMove.doorStillNeeded(rec, routeDoor, jobDoor)
+    if rec == nil or rec.door == nil then return false end
+    if routeDoor ~= nil and rec.door == routeDoor then return true end
+    if jobDoor ~= nil and rec.door == jobDoor then return true end
+    if BridgeMove.keepOpenDoors ~= nil and BridgeMove.keepOpenDoors[rec.door] == true then return true end
+    if BridgeTask ~= nil and BridgeTask.active == true and BridgeTask.kind == "openDoors" then return true end
+    return false
+end
+
+
+function BridgeMove.doorSealsHerIn(rec, body)
+    if rec == nil or rec.door == nil or body == nil then return false end
+    if BridgeTask == nil or type(BridgeTask.roomExitCount) ~= "function" then return false end
+    local exits = -1
+    pcall(function() exits = BridgeTask.roomExitCount(body, rec.door) end)
+    if type(exits) ~= "number" or exits < 0 then return false end
+    return exits == 0
+end
+
+
 function BridgeMove.closeBehind(body)
     local list = BridgeMove.opened
+    local st = BridgeMove.closeStats
+    if st == nil then
+        st = { closed = 0, skipRoute = 0, skipJob = 0, skipKeep = 0, walkedAway = 0, waits = 0, other = 0 }
+        BridgeMove.closeStats = st
+    end
+    if Bridge.every(600) then
+        log(sformat("door close stats closed=%d skipRoute=%d skipJob=%d skipKeep=%d waits=%d walkedAway=%d other=%d open=%d",
+            st.closed, st.skipRoute, st.skipJob, st.skipKeep, st.waits, st.walkedAway, st.other, #list))
+    end
     if #list == 0 then return end
     local bx, by, bz = body:getX(), body:getY(), body:getZ()
     local jobDoor = nil
@@ -3795,14 +3823,13 @@ function BridgeMove.closeBehind(body)
         pcall(function() open = rec.door:getObjectIndex() ~= -1 and rec.door:IsOpen() end)
         local side, off = DOOR.doorSide(rec, bx, by)
         local passed = side ~= rec.side and off >= DOOR.PASSED
+        local skipKind = nil
         if routeDoor ~= nil and rec.door == routeDoor and not passed then
-            log(sformat("door close skip routeDoor %s at %d,%d passed=false", tostring(rec.kind), rec.cells[1].x, rec.cells[1].y))
-            why = nil
+            skipKind = "skipRoute"
         elseif jobDoor ~= nil and rec.door == jobDoor then
-            -- the active door job owns this door; do not close it behind her
-            why = nil
-        elseif rec.keepOpen == true and open then
-            why = nil
+            skipKind = "skipJob"
+        elseif rec.keepOpen == true and open and BridgeMove.doorStillNeeded(rec, routeDoor, jobDoor) then
+            skipKind = "skipKeep"
         elseif not open then
             why = "closed by someone else"
         elseif Bridge.time - rec.tick > DOOR.FORGET then
@@ -3827,10 +3854,14 @@ function BridgeMove.closeBehind(body)
                 if alone then
                     log(sformat("door close skip alone inside %s at %d,%d", tostring(rec.kind), rec.cells[1].x, rec.cells[1].y))
                     why = "left open: alone inside"
+                elseif BridgeMove.doorSealsHerIn(rec, body) then
+                    log(sformat("door close skip last exit %s at %d,%d", tostring(rec.kind), rec.cells[1].x, rec.cells[1].y))
+                    why = "left open: last exit"
                 else
                     local wait = DOOR.closeWait(rec, body, passed)
                     if wait ~= nil then
                         if wait ~= rec.wait then
+                            st.waits = st.waits + 1
                             log("door close waits: " .. wait)
                         end
                         rec.wait = wait
@@ -3840,7 +3871,11 @@ function BridgeMove.closeBehind(body)
                     end
                 end
             elseif Bridge.every(60) then
-                log(sformat("door close defer %s at %d,%d passed=%s back=%s", tostring(rec.kind), rec.cells[1].x, rec.cells[1].y, tostring(passed), tostring(back)))
+                log(sformat("door close defer %s at %d,%d passed=%s back=%s reach=%.2f limit=%.1f side=%d recSide=%d keep=%s job=%s route=%s",
+                    tostring(rec.kind), rec.cells[1].x, rec.cells[1].y, tostring(passed), tostring(back),
+                    DOOR.doorReach(rec, bx, by), DOOR.REACH, side, rec.side,
+                    tostring(rec.keepOpen == true), tostring(jobDoor ~= nil and rec.door == jobDoor),
+                    tostring(routeDoor ~= nil and rec.door == routeDoor)))
             end
         end
         if why ~= nil then
@@ -3848,12 +3883,21 @@ function BridgeMove.closeBehind(body)
             if why == "closed by someone else" then BridgeMove.clearKeepOpen(rec.door) end
             local detail = ""
             if why == "left open: walked away" then
+                st.walkedAway = st.walkedAway + 1
                 detail = sformat(" d=%.2f limit=%.1f", DOOR.doorReach(rec, bx, by), DOOR.REACH)
+            elseif why == "left open: timeout" or why == "left open: other floor"
+                    or why == "left open: alone inside" or why == "left open: last exit" then
+                st.other = st.other + 1
             end
             BridgeMove.doorLast = sformat("%s: %s at %d,%d%s", why, rec.kind, rec.cells[1].x, rec.cells[1].y, detail)
             local taskKind = BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind or nil
             log("door " .. BridgeMove.doorLast .. (taskKind ~= nil and (" task=" .. tostring(taskKind)) or ""))
+        elseif skipKind ~= nil and rec.skipKind ~= skipKind then
+            st[skipKind] = st[skipKind] + 1
+            log(sformat("door close skip %s %s at %d,%d", skipKind, tostring(rec.kind),
+                rec.cells[1].x, rec.cells[1].y))
         end
+        rec.skipKind = skipKind
     end
 end
 
@@ -3885,6 +3929,8 @@ function BridgeMove.closeNow(body, rec, passed)
         end)
         if ok and done then
             why = passed and "closed behind" or "closed, did not go through"
+            local st = BridgeMove.closeStats
+            if st ~= nil then st.closed = st.closed + 1 end
         else
             why = "left open: " .. (ok and "blocked" or tostring(done))
         end
@@ -4020,14 +4066,13 @@ function DOOR.pruneBadDoors()
             BridgeMove.badDoors[key] = nil
         else
             local open = false
-            local window = false
-            pcall(function() window = rec.obj ~= nil and instanceof(rec.obj, "IsoWindow") end)
-            if window then
-                pcall(function() open = rec.obj:IsOpen() == true end)
-            end
+            pcall(function() open = rec.obj ~= nil and rec.obj:IsOpen() == true end)
             if open and (rec.reason == nil or rec.reason == "locked") then
                 BridgeMove.badDoors[key] = nil
             elseif open and rec.wasOpen == false
+                    and (rec.reason == "stuck" or rec.reason == "no progress") then
+                BridgeMove.badDoors[key] = nil
+            elseif not open and rec.wasOpen == true
                     and (rec.reason == "stuck" or rec.reason == "no progress") then
                 BridgeMove.badDoors[key] = nil
             elseif rec.obj ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(rec.obj) then
@@ -4041,9 +4086,11 @@ function DOOR.pruneBadDoors()
     end
 end
 
-function DOOR.blacklistDoor(body, object, reason)
-    local key = nil
-    pcall(function() key = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
+function DOOR.blacklistDoor(body, object, reason, keyOverride)
+    local key = keyOverride
+    if key == nil and object ~= nil then
+        pcall(function() key = BridgeDoors ~= nil and BridgeDoors.key(object) or nil end)
+    end
     local wasOpen = false
     pcall(function() wasOpen = object ~= nil and object:IsOpen() == true end)
     if key ~= nil then
@@ -4455,6 +4502,9 @@ function BridgeMove.climbStep(body)
 
     if BridgeMove.onPath() then BridgeMove.stopPath(body) end
     pcall(function()
+        body:setMoving(false)
+        body:setVariable("bMoving", false)
+        body:setVariable("bPathfind", false)
         if asn == "bumped" then body:setVariable("BumpAnimFinished", true) end
         body:setBumpType("")
     end)
@@ -5925,7 +5975,7 @@ BridgeMove.noClimb = false
             end
             if instanceof(object, "IsoWindow") then
                 local ow = BridgeMove.openingWay
-                if ow ~= nil and ow.kind == "door" then
+                if ow ~= nil and (ow.kind == "door" or ow.kind == "arch") then
                     if ow.arrived then
                         local osq = nil
                         pcall(function() osq = body:getCurrentSquare() end)

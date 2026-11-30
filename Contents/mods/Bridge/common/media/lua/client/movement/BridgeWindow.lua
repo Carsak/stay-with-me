@@ -1447,14 +1447,24 @@ function BridgeWindow.skillsHeight(width)
 end
 
 function BridgeWindow.skillsPageHeight(width)
-    if BridgeHomeChoresTab ~= nil and type(BridgeHomeChoresTab.heightFor) == "function" then
-        local h = BridgeHomeChoresTab.heightFor(width)
-        if type(h) == "number" and h == h and h > 0 then return h end
+    local fontS = getTextManager():getFontHeight(FONT_BODY)
+    local btnH = fontS + 6
+    local _, hintH = BridgeWindow.hintLines(width, "SkillsHint", name())
+    local listH = math.min(BridgeWindow.skillsListHeight(), 260)
+    local opts = 2 * (btnH + PAD)
+    return PAD + btnH + PAD + hintH + listH + PAD + opts + PAD
+end
+
+function BridgeWindow.skillsListHeight()
+    local rowH = skillRowH()
+    local headerH = FONT_M + 2 + PAD
+    local n = 0
+    local groups = BridgeWindow.SKILLS or {}
+    for _, group in ipairs(groups) do
+        n = n + headerH
+        for _ = 1, #group.rows do n = n + rowH end
     end
-    if BridgeHomeTab ~= nil and type(BridgeHomeTab.heightFor) == "function" then
-        return BridgeHomeTab.heightFor(width)
-    end
-    return BridgeWindow.HEIGHT
+    return n + 4
 end
 
 function BridgeWindow.skillsWidth()
@@ -2104,6 +2114,11 @@ function BridgeWindow.neededSize()
             bw = math.max(bw, textW(FONT_BODY, tr(key)) + PAD * 2)
         end
         w = math.max(w, PAD * 3 + bw * 2)
+        for _, key in ipairs({ "ChoreLightsOn", "ChoreLightsOff" }) do
+            local labelW = math.max(60, textW(FONT_BODY, tr(key)))
+            local comboW = math.max(40, textW(FONT_BODY, "00:00") + PAD * 2)
+            w = math.max(w, PAD + labelW + PAD + comboW + PAD + comboW + PAD)
+        end
     end
     return math.max(BridgeWindow.WIDTH, math.ceil(w))
 end

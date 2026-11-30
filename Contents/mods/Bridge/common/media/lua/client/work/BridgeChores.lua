@@ -56,6 +56,8 @@ local ROWS = {
     deposit = { kind = "deposit", flag = "DEPOSIT_ENABLED", cooldownH = 1 },
     closeWindows = { kind = "closeWindows", group = "doors", flag = "WINDOWS_ENABLED", cooldownH = 1, weight = 1 },
     closeCurtains = { kind = "closeCurtains", group = "doors", flag = "CURTAINS_ENABLED", cooldownH = 1, weight = 1 },
+    lightsOn = { kind = "lightsOn", group = "lights", flag = "LIGHTS_ENABLED", cooldownH = 12, weight = 3, onDemand = true },
+    lightsOff = { kind = "lightsOff", group = "lights", flag = "LIGHTS_ENABLED", cooldownH = 12, weight = 3, onDemand = true },
     corpses = { kind = "moveCorpses", group = "moveCorpses", flag = "MOVE_CORPSES_ENABLED", cooldownH = 1, weight = 2 },
     wash = { idle = true, cooldownH = 1 },
     shower = { idle = true, cooldownH = 24 },
@@ -69,6 +71,24 @@ local ROWS = {
 }
 
 local SCAN_ROWS = { "animals", "troughs", "tend", "harvest", "clean", "yard", "chop", "closeWindows", "closeCurtains", "corpses" }
+
+local ON_DEMAND = { closeWindows = true, lightsOn = true, lightsOff = true }
+
+local function inWindow(id, hour)
+    local from, to = BridgeData.lightWindowOf(Bridge.store, id)
+    if from == nil or to == nil then return true end
+    if from == to then return false end
+    if from < to then return hour >= from and hour < to end
+    return hour >= from or hour < to
+end
+
+local function hourOfDay()
+    local h = nil
+    pcall(function() h = getGameTime():getHour() end)
+    h = tonumber(h)
+    if h == nil then return nil end
+    return math.floor(h)
+end
 
 local S = {
     scan = {},
@@ -185,6 +205,7 @@ local KIND_ROW = {
     chopTree = "chop", deposit = "deposit", shower = "shower", bath = "bath", exercise = "exercise",
     wash = "wash", sit = "sit", roam = "roam", read = "read", brushTeeth = "brush", smoke = "smoke",
     closeWindows = "closeWindows", closeCurtains = "closeCurtains",
+    lightsOn = "lightsOn", lightsOff = "lightsOff",
 }
 
 function BridgeChores.noteManualStop(kind)
@@ -642,6 +663,33 @@ local function compareCands(a, b)
     return a.dist < b.dist
 end
 
+local function collectOnDemand(id, kind, h, z)
+    local out = {}
+    if BridgeWorkSelect == nil or type(BridgeWorkSelect.kinds) ~= "table" then return out end
+    local def = BridgeWorkSelect.kinds[kind]
+    local collect = def ~= nil and def.collect or nil
+    if type(collect) ~= "function" then return out end
+    local floors = nil
+    pcall(function() floors = BridgeHome.includedFloors(h, BridgeHome.allFloorsOn()) end)
+    if type(floors) ~= "table" then floors = {} end
+    local seenFz, ordered = {}, {}
+    if z ~= nil then seenFz[z] = true ordered[#ordered + 1] = z end
+    if h.z ~= nil and not seenFz[h.z] then seenFz[h.z] = true ordered[#ordered + 1] = h.z end
+    for _, fz in ipairs(floors) do
+        if not seenFz[fz] then seenFz[fz] = true ordered[#ordered + 1] = fz end
+    end
+    for _, fz in ipairs(ordered) do
+        local rect = { x1 = h.x, y1 = h.y, x2 = h.x + h.w - 1, y2 = h.y + h.h - 1, z = fz }
+        local got = nil
+        pcall(function() got = collect(rect) end)
+        if type(got) == "table" and #got > 0 then
+            for gi = 1, #got do out[#out + 1] = got[gi] end
+            break
+        end
+    end
+    return out
+end
+
 local function candidates(body)
     local h = home()
     if h == nil then return {} end
@@ -652,21 +700,27 @@ local function candidates(body)
         local id = BridgeData.CHORE_IDS[i]
         local row = ROWS[id]
         if row ~= nil and row.idle ~= true and on(id) and shown(row.group) then
-            local doorRow = (id == "closeWindows")
+            local onDemand = ON_DEMAND[id] == true
             local corpseRow = (id == "corpses")
             local kind = choreKind(id)
             local sh = S.scan[id]
-            if kind ~= nil and (doorRow or corpseRow or (sh ~= nil and sh.ready == true))
+            local hourOk = true
+            if id == "lightsOn" or id == "lightsOff" then
+                local hod = hourOfDay()
+                hourOk = hod == nil or inWindow(id, hod)
+            end
+            if kind ~= nil and hourOk and (onDemand or corpseRow or (sh ~= nil and sh.ready == true))
                     and nowH() >= cooldownUntil(id)
                     and nowH() >= retryUntil(id) then
                 local list = nil
-                if doorRow or corpseRow then
+                if onDemand then
+                    list = collectOnDemand(id, kind, h, z)
+                elseif corpseRow then
                     if sh ~= nil and sh.ready == true and type(sh.list) == "table" then
-                        list = sh.list
-                        if corpseRow then list = filterList("corpses", list, h, z) end
+                        list = filterList("corpses", sh.list, h, z)
                     else
                         list = {}
-                        if BridgeWorkSelect ~= nil then
+                        if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.corpsesIn) == "function" then
                             local floors = nil
                             pcall(function() floors = BridgeHome.includedFloors(h, BridgeHome.allFloorsOn()) end)
                             if type(floors) ~= "table" then floors = {} end
@@ -677,26 +731,13 @@ local function candidates(body)
                             for _, fz in ipairs(floors) do
                                 if not seenFz[fz] then seenFz[fz] = true ordered[#ordered + 1] = fz end
                             end
-                            if BridgeLog ~= nil and BridgeLog.on() then
-                                log(string.format("doorsIn floors=[%s] bodyZ=%s homeZ=%s",
-                                    table.concat(ordered, ","), tostring(z), tostring(h.z)))
-                            end
                             for _, fz in ipairs(ordered) do
                                 local rect = { x1 = h.x, y1 = h.y, x2 = h.x + h.w - 1, y2 = h.y + h.h - 1, z = fz }
                                 local got = nil
-                                if id == "closeWindows" and type(BridgeWorkSelect.windowsIn) == "function" then
-                                    got = BridgeWorkSelect.windowsIn(rect, "close")
-                                elseif corpseRow and type(BridgeWorkSelect.corpsesIn) == "function" then
-                                    got = BridgeWorkSelect.corpsesIn(rect)
-                                    if got ~= nil and #got > 0 then got = filterList("corpses", got, h, z) end
-                                end
+                                pcall(function() got = BridgeWorkSelect.corpsesIn(rect) end)
                                 if got ~= nil and #got > 0 then
-                                    if doorRow then
-                                        for gi = 1, #got do list[#list + 1] = got[gi] end
-                                    else
-                                        list = got
-                                        break
-                                    end
+                                    got = filterList("corpses", got, h, z)
+                                    if #got > 0 then list = got break end
                                 end
                             end
                         end
@@ -704,7 +745,7 @@ local function candidates(body)
                 else
                     list = filterList(id, sh.list, h, z)
                 end
-                if (doorRow or corpseRow) and #list > 1 then
+                if (onDemand or corpseRow) and #list > 1 then
                     local bx, by = body:getX(), body:getY()
                     table.sort(list, function(a, b)
                         local ax, ay, az = targetPos(a)
@@ -2638,6 +2679,16 @@ local function computeStatus(id, out)
     end
     local kind = choreKind(id)
     if kind == nil then return no(tr("ChoreOff")) end
+    if id == "lightsOn" or id == "lightsOff" then
+        local hod = hourOfDay()
+        if hod ~= nil and not inWindow(id, hod) then return no(tr("ChoreOutsideHours")) end
+        local list = collectOnDemand(id, kind, h, currentZ())
+        if #list == 0 then return no(tr("ChoreNone")) end
+        if nowHrs < retryUntil(id) then
+            return no(tr("ChoreCooldown", string.format("%.1f", retryUntil(id) - nowHrs)))
+        end
+        return yes(tr("ChoreReady", #list))
+    end
     local sh = S.scan[id]
     if sh == nil or sh.ready ~= true then return no(tr("ChoreScan")) end
     local list = filterList(id, sh.list, h, currentZ())
@@ -2773,9 +2824,14 @@ function BridgeChores.debugLine(id)
             if key ~= nil and S.blacklist[key] ~= nil then bl = bl + 1 end
         end
     end
-    return string.format("%s on=%s kind=%s cd=%.1fh retry=%.1fh fails=%d scan=%s/%d targets=%d bl=%d",
+    local win = ""
+    if id == "lightsOn" or id == "lightsOff" then
+        local from, to = BridgeData.lightWindowOf(Bridge.store, id)
+        if from ~= nil and to ~= nil then win = string.format(" win=%02d-%02d", from, to) end
+    end
+    return string.format("%s on=%s kind=%s cd=%.1fh retry=%.1fh fails=%d scan=%s/%d targets=%d bl=%d%s",
         id, tostring(on(id)), tostring(choreKind(id) or "-"), cd, rt, tonumber(S.fails[id]) or 0,
-        ready, raw, filtered, bl)
+        ready, raw, filtered, bl, win)
 end
 
 function BridgeChores.debugText()
@@ -2895,8 +2951,7 @@ function BridgeChores.debugForce(id, index)
     local row0 = ROWS[id]
     if id ~= "deposit" and row0 ~= nil and row0.idle ~= true then
         if choreKind(id) == nil then return "disabled" end
-        local doorRow = (id == "closeWindows")
-        if not doorRow then
+        if ON_DEMAND[id] ~= true then
             local sh0 = S.scan[id]
             if sh0 == nil or #sh0.list == 0 then
                 invalidateRow(id)
@@ -2945,12 +3000,14 @@ function BridgeChores.debugForce(id, index)
         local kind = choreKind(id)
         if kind == nil then return "disabled" end
         local z = bodyZ(body)
-        local doorRow = (id == "closeWindows")
+        local onDemand = ON_DEMAND[id] == true
         local corpseRow = (id == "corpses")
         local list = nil
-        if doorRow or corpseRow then
+        if onDemand then
+            list = collectOnDemand(id, kind, h, z)
+        elseif corpseRow then
             list = {}
-            if BridgeWorkSelect ~= nil then
+            if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.corpsesIn) == "function" then
                 local floors = nil
                 pcall(function() floors = BridgeHome.includedFloors(h, BridgeHome.allFloorsOn()) end)
                 if type(floors) ~= "table" or #floors == 0 then floors = { z } end
@@ -2960,13 +3017,11 @@ function BridgeChores.debugForce(id, index)
                 for _, fz in ipairs(ordered) do
                     local rect = { x1 = h.x, y1 = h.y, x2 = h.x + h.w - 1, y2 = h.y + h.h - 1, z = fz }
                     local got = nil
-                    if id == "closeWindows" and type(BridgeWorkSelect.windowsIn) == "function" then
-                        got = BridgeWorkSelect.windowsIn(rect, "close")
-                    elseif corpseRow and type(BridgeWorkSelect.corpsesIn) == "function" then
-                        got = BridgeWorkSelect.corpsesIn(rect)
-                        if got ~= nil and #got > 0 then got = filterList("corpses", got, h, z) end
+                    pcall(function() got = BridgeWorkSelect.corpsesIn(rect) end)
+                    if got ~= nil and #got > 0 then
+                        got = filterList("corpses", got, h, z)
+                        if #got > 0 then list = got break end
                     end
-                    if got ~= nil and #got > 0 then list = got break end
                 end
             end
         else
@@ -2990,6 +3045,7 @@ function BridgeChores.debugForce(id, index)
             elseif id == "corpses" then key = "JobNoCorpses"
             elseif id == "closeWindows" then key = "JobNoWindowsClose"
             elseif id == "closeCurtains" then key = "JobNoCurtainsClose"
+            elseif id == "lightsOn" or id == "lightsOff" then key = "JobNoLights"
             end
             if key ~= nil and Bridge ~= nil and type(Bridge.speak) == "function" then
                 pcall(Bridge.speak, key)
@@ -3144,6 +3200,30 @@ function BridgeChores.selftest()
     check("group first", compareCands(a, b), true, fails, checks)
     local c = { group = 1, weight = 2, need = 1, same = false, dist = 50 }
     check("weight second", compareCands(c, a), true, fails, checks)
+    check("lightsOn registered", BridgeData.CHORE_SET.lightsOn, true, fails, checks)
+    check("lightsOff registered", BridgeData.CHORE_SET.lightsOff, true, fails, checks)
+    check("lightsOn default off", BridgeData.choreOn({}, "lightsOn"), false, fails, checks)
+    check("lightsOff default off", BridgeData.choreOn({}, "lightsOff"), false, fails, checks)
+    check("cleanLightHours non-table", BridgeData.cleanLightHours("x"), nil, fails, checks)
+    local clamped = BridgeData.cleanLightHours({ lightsOn = { from = 99, to = -5 } })
+    check("cleanLightHours clamp from", clamped.lightsOn.from, 23, fails, checks)
+    check("cleanLightHours clamp to", clamped.lightsOn.to, 0, fails, checks)
+    local def = BridgeData.lightHoursOf({})
+    check("light default on from", def.lightsOn.from, 19, fails, checks)
+    check("light default on to", def.lightsOn.to, 7, fails, checks)
+    check("light default off from", def.lightsOff.from, 7, fails, checks)
+    check("light default off to", def.lightsOff.to, 19, fails, checks)
+    local over = BridgeData.lightHoursOf({ lightHours = { lightsOff = { from = 22, to = 3 } } })
+    check("light overlay from", over.lightsOff.from, 22, fails, checks)
+    check("light overlay keeps default", over.lightsOn.from, 19, fails, checks)
+    check("lightWindowOf bad id", select(1, BridgeData.lightWindowOf({}, "chop")), nil, fails, checks)
+    check("window inside", inWindow("lightsOn", 20), true, fails, checks)
+    check("window wraps", inWindow("lightsOn", 3), true, fails, checks)
+    check("window outside", inWindow("lightsOn", 12), false, fails, checks)
+    local keepStore = Bridge.store
+    Bridge.store = { lightHours = { lightsOff = { from = 12, to = 12 } } }
+    check("window equal hours", inWindow("lightsOff", 12), false, fails, checks)
+    Bridge.store = keepStore
     if #fails == 0 then return "choresselftest PASS " .. tostring(checks.n) end
     return "choresselftest FAIL " .. table.concat(fails, "; ")
 end

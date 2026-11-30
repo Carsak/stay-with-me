@@ -5596,5 +5596,12 @@
     "IGUI_NotAlone_Say_EatBurnt": "Это сгорело.",
     "IGUI_NotAlone_Say_EatFrozen": "Это насквозь промёрзло.",
     "IGUI_NotAlone_Say_EatRaw": "Это сырое.",
-    "IGUI_NotAlone_EatCooldownTip": "Компаньон недавно ел (осталось: %1)."
+    "IGUI_NotAlone_EatCooldownTip": "Компаньон недавно ел (осталось: %1).",
+    "IGUI_NotAlone_ChoreLightsOn": "Включить свет",
+    "IGUI_NotAlone_ChoreLightsOff": "Выключить свет",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Часы включения",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Часы выключения",
+    "IGUI_NotAlone_ChoreOutsideHours": "Вне расписания",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "Сейчас включу свет.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "Сейчас выключу свет."
 }

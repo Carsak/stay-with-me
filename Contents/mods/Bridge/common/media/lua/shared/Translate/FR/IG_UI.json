@@ -5038,5 +5038,12 @@
     "IGUI_NotAlone_Say_ChoreStartRoamWindow": "Je jette un Å“il Ã  la fenÃªtre.",
     "IGUI_NotAlone_Say_ChoreStartRoamKitchen": "Je regarde ce qu'on a.",
     "IGUI_NotAlone_Say_ChoreStartRoamDoor": "Je vÃ©rifie la porte.",
-    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Je jette un Å“il."
+    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Je jette un Å“il.",
+    "IGUI_NotAlone_ChoreLightsOn": "Allumer les lumieres",
+    "IGUI_NotAlone_ChoreLightsOff": "Eteindre les lumieres",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Heures allumage",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Heures extinction",
+    "IGUI_NotAlone_ChoreOutsideHours": "Hors horaires",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "Je vais allumer.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "Je vais eteindre."
 }

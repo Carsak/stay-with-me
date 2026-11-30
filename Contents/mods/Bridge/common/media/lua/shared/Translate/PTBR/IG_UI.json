@@ -5038,5 +5038,12 @@
     "IGUI_NotAlone_Say_ChoreStartRoamWindow": "Vou dar uma olhada na janela.",
     "IGUI_NotAlone_Say_ChoreStartRoamKitchen": "Vou ver o que temos.",
     "IGUI_NotAlone_Say_ChoreStartRoamDoor": "Vou checar a porta.",
-    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Vou dar uma olhada."
+    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Vou dar uma olhada.",
+    "IGUI_NotAlone_ChoreLightsOn": "Ligar luzes",
+    "IGUI_NotAlone_ChoreLightsOff": "Desligar luzes",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Horas de ligar",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Horas de desligar",
+    "IGUI_NotAlone_ChoreOutsideHours": "Fora do horario",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "Vou ligar as luzes.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "Vou desligar as luzes."
 }

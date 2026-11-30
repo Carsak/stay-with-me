@@ -123,6 +123,7 @@ function BridgeRoute.newState()
         pathFails = 0, pathFailTick = nil,
         stallRefreshes = 0, stuckRefreshes = 0,
         openingKey = nil, openingSince = nil, openingRef = nil, openingTries = nil,
+        openingStalls = {},
         detour = nil, detourSide = nil, reason = nil, status = "ok" }
 end
 
@@ -657,13 +658,26 @@ function BridgeRoute.stuckTick(body)
               pcall(function() BridgeMove.stopPath(body) end)
               BridgeMove.gapWay = nil
               BridgeRoute.state.spot = nil
-            if op ~= nil and op.obj ~= nil then
+            if op ~= nil and (op.obj ~= nil or op.key ~= nil) then
                 local opD = dist2d(body:getX(), body:getY(), op.x or 0, op.y or 0)
                 if op.arrived == true or opD <= 1.5 then
-                    pcall(function() BridgeMove.blacklistDoor(body, op.obj, "stuck") end)
+                    pcall(function() BridgeMove.blacklistDoor(body, op.obj, "stuck", op.key) end)
                 else
                     log(sformat("stuck away from opening, not blacklisting d=%.2f key=%s",
                         opD, tostring(op.key)))
+                end
+            end
+            if op ~= nil and (op.obj ~= nil or op.key ~= nil) and op.arrived ~= true then
+                local opD = dist2d(body:getX(), body:getY(), op.x or 0, op.y or 0)
+                local detLive = BridgeRoute.state.detour ~= nil
+                    and Bridge.time <= (BridgeRoute.state.detour.expires or 0)
+                local stalls = BridgeRoute.state.openingStalls
+                if opD > 1.5 and not detLive and stalls ~= nil and op.key ~= nil then
+                    stalls[op.key] = (stalls[op.key] or 0) + 1
+                    log(sformat("stuck remote stall key=%s n=%d", tostring(op.key), stalls[op.key]))
+                    if stalls[op.key] >= 2 then
+                        pcall(function() BridgeMove.blacklistDoor(body, op.obj, "remote stall", op.key) end)
+                    end
                 end
             end
             if wasPathing and BridgeRoute.state.goal ~= nil then
@@ -991,8 +1005,13 @@ function BridgeRoute.shouldCross(body, kind, from, to)
     local a, b = BridgeMove.passNear(body, from, to, radius)
     if a ~= nil then
         local around = dist2d(bx, by, a:getX() + 0.5, a:getY() + 0.5) + 1 + dist2d(b:getX() + 0.5, b:getY() + 0.5, g.x, g.y)
-        if around < over and dist2d(b:getX() + 0.5, b:getY() + 0.5, g.x, g.y) < dist2d(bx, by, g.x, g.y) then
+        local dBody = dist2d(bx, by, g.x, g.y)
+        local dFar = dist2d(b:getX() + 0.5, b:getY() + 0.5, g.x, g.y)
+        if around < over and dFar <= dBody + 1.5 then
             return false, sformat("pass near %.1f < climb %.1f", around, over), a, b
+        end
+        if around < over then
+            return true, sformat("pass farther %.1f > %.1f+1.5 (pass %.1f < climb %.1f)", dFar, dBody, around, over)
         end
         return true, sformat("climb %.1f <= pass %.1f", over, around)
     end
@@ -1264,7 +1283,98 @@ local function exteriorAStar(startSq, gx, gy, z, bldId)
     return nil, nodes
 end
 
-local function buildApproachPath(body, path, bldId, z)
+local function interiorStepOk(body, curSq, nb, bldId)
+    local k = -1
+    pcall(function() k = BridgeDoors.enclosureKey(nb) end)
+    if k ~= bldId then return false end
+    local door = nil
+    pcall(function() door = curSq:getDoorTo(nb) end)
+    if door ~= nil then
+        local pass = false
+        pcall(function()
+            pass = door:IsOpen() == true or BridgeDoors.canOpen(door, curSq) == true
+        end)
+        if not pass then return false end
+    else
+        local blocked = false
+        pcall(function() blocked = curSq:isBlockedTo(nb) == true end)
+        if blocked then return false end
+        local edge = nil
+        pcall(function() edge = BridgeMove.edgeBetween(body, curSq, nb) end)
+        if edge ~= nil then return false end
+        local free = false
+        pcall(function() free = nb:isFree(false) == true end)
+        if not free then return false end
+    end
+    local veh = false
+    pcall(function() veh = nb:isVehicleIntersecting() == true end)
+    if veh then return false end
+    return true
+end
+
+local function interiorSegmentClear(body, ax, ay, bx, by, z, bldId)
+    local cell = getCell()
+    if cell == nil then return false end
+    local dx, dy = bx - ax, by - ay
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 0.01 then return true end
+    local steps = math.max(1, math.ceil(len / 0.4))
+    for i = 0, steps do
+        local t = i / steps
+        local sq = cell:getGridSquare(math.floor(ax + dx * t), math.floor(ay + dy * t), z)
+        if sq == nil then return false end
+        local k = -1
+        pcall(function() k = BridgeDoors.enclosureKey(sq) end)
+        if k ~= bldId then return false end
+    end
+    return BridgeMove.lineClear(BridgeMove.pointAt(ax, ay, z), bx, by, z) == true
+end
+
+local function interiorAStar(body, startSq, gx, gy, z, bldId)
+    if startSq == nil or bldId == nil then return nil end
+    local cell = getCell()
+    if cell == nil then return nil end
+    local gsx, gsy = math.floor(gx), math.floor(gy)
+    local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+    local startKey = startSq:getX() * 100000 + startSq:getY()
+    local open = { { sq = startSq, g = 0, f = math.abs(startSq:getX() - gsx) + math.abs(startSq:getY() - gsy), parent = nil } }
+    local best = { [startKey] = 0 }
+    local nodes = 0
+    while #open > 0 and nodes < APPROACH_ASTAR_NODES do
+        local bi = 1
+        for i = 2, #open do
+            if open[i].f < open[bi].f then bi = i end
+        end
+        local node = table.remove(open, bi)
+        nodes = nodes + 1
+        local cx, cy = node.sq:getX(), node.sq:getY()
+        if cx == gsx and cy == gsy then
+            local path = {}
+            local n = node
+            while n ~= nil do
+                table.insert(path, 1, n.sq)
+                n = n.parent
+            end
+            return path, nodes
+        end
+        for i = 1, 4 do
+            local nx, ny = cx + dirs[i][1], cy + dirs[i][2]
+            local key = nx * 100000 + ny
+            local nb = cell:getGridSquare(nx, ny, z)
+            if nb ~= nil and interiorStepOk(body, node.sq, nb, bldId) then
+                local g = node.g + 1
+                if best[key] == nil or g < best[key] then
+                    best[key] = g
+                    open[#open + 1] = { sq = nb, g = g,
+                        f = g + math.abs(nx - gsx) + math.abs(ny - gsy), parent = node }
+                end
+            end
+        end
+    end
+    return nil, nodes
+end
+
+local function buildApproachPath(body, path, bldId, z, segClear)
     if path == nil or #path < 2 then return nil end
     local out = {}
     local ox, oy = body:getX(), body:getY()
@@ -1273,7 +1383,7 @@ local function buildApproachPath(body, path, bldId, z)
         local bestJ = nil
         for j = #path, i + 1, -1 do
             local b = path[j]
-            if not lineHitsBuilding(ox, oy, b:getX() + 0.5, b:getY() + 0.5, z, bldId) then
+            if segClear(ox, oy, b:getX() + 0.5, b:getY() + 0.5) then
                 bestJ = j
                 break
             end
@@ -1292,16 +1402,49 @@ local function approachPathFor(body, way, bsq, bz)
     if way == nil or way.bld == nil or way.near == nil or bsq == nil then return nil end
     local bK = -1
     pcall(function() bK = BridgeDoors.enclosureKey(bsq) end)
-    if bK ~= -1 then return nil end
-    if not lineHitsBuilding(body:getX(), body:getY(), way.x, way.y, bz, way.bld) then return nil end
-    local path, nodes = exteriorAStar(bsq, way.near:getX(), way.near:getY(), bz, way.bld)
-    if path == nil then
-        log(sformat("approach astar none bld=%s body=%.1f,%.1f near=%d,%d nodes=%d",
-            tostring(way.bld), body:getX(), body:getY(),
-            way.near:getX(), way.near:getY(), tonumber(nodes) or -1))
+    local path, nodes, wps = nil, nil, nil
+    if bK == -1 then
+        local nearK = -1
+        pcall(function() nearK = BridgeDoors.enclosureKey(way.near) end)
+        if nearK == way.bld then return nil end
+        if not lineHitsBuilding(body:getX(), body:getY(), way.x, way.y, bz, way.bld) then return nil end
+        path, nodes = exteriorAStar(bsq, way.near:getX(), way.near:getY(), bz, way.bld)
+        if path == nil then
+            log(sformat("approach astar none bld=%s body=%.1f,%.1f near=%d,%d nodes=%d",
+                tostring(way.bld), body:getX(), body:getY(),
+                way.near:getX(), way.near:getY(), tonumber(nodes) or -1))
+            return nil
+        end
+        wps = buildApproachPath(body, path, way.bld, bz, function(ax, ay, bx, by)
+            return not lineHitsBuilding(ax, ay, bx, by, bz, way.bld)
+        end)
+    elseif bK == way.bld then
+        local nx, ny = way.near:getX() + 0.5, way.near:getY() + 0.5
+        if BridgeMove.lineClear(BridgeMove.pointAt(body:getX(), body:getY(), bz), nx, ny, bz) then
+            return nil
+        end
+        if Bridge.time - (way.approachAt or -9999) < 60 then return nil end
+        way.approachAt = Bridge.time
+        path, nodes = interiorAStar(body, bsq, way.near:getX(), way.near:getY(), bz, way.bld)
+        if path == nil then
+            log(sformat("approach interior none bld=%s body=%.1f,%.1f near=%d,%d nodes=%d",
+                tostring(way.bld), body:getX(), body:getY(),
+                way.near:getX(), way.near:getY(), tonumber(nodes) or -1))
+            if nodes ~= nil and nodes < APPROACH_ASTAR_NODES then
+                if way.obj ~= nil or way.key ~= nil then
+                    pcall(function() BridgeMove.blacklistDoor(body, way.obj, "interior blocked", way.key) end)
+                end
+                BridgeMove.openingWay = nil
+                return nil, true
+            end
+            return nil
+        end
+        wps = buildApproachPath(body, path, way.bld, bz, function(ax, ay, bx, by)
+            return interiorSegmentClear(body, ax, ay, bx, by, bz, way.bld)
+        end)
+    else
         return nil
     end
-    local wps = buildApproachPath(body, path, way.bld, bz)
     if wps ~= nil then
         log(sformat("approach path bld=%s legs=%d nodes=%d first=%.1f,%.1f near=%d,%d",
             tostring(way.bld), #wps, tonumber(nodes) or -1, wps[1].x, wps[1].y,
@@ -1325,7 +1468,7 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
     pcall(function() tK = BridgeDoors.enclosureKey(tsq) end)
     local cur = BridgeMove.openingWay
     local sticky = false
-    if cur ~= nil and cur.x ~= nil then
+    if cur ~= nil and cur.x ~= nil and not cur.interior then
         local d = dist2d(body:getX(), body:getY(), cur.x, cur.y)
         local farD = cur.far ~= nil and dist2d(gx, gy, cur.far:getX() + 0.5, cur.far:getY() + 0.5) or math.huge
         local nearD = dist2d(gx, gy, cur.x, cur.y)
@@ -1413,7 +1556,9 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                 and BridgeDoors.enclosureKey(csq) ~= cur.bld
         end)
     end
-    if cur ~= nil and (cur.kind == "door" or windowExited) and cur.arrived and cur.far ~= nil
+    if cur ~= nil and not cur.interior
+            and (cur.kind == "door" or cur.kind == "arch" or windowExited)
+            and cur.arrived and cur.far ~= nil
             and cur.bld ~= nil and tK ~= cur.bld then
         if cur.skirt ~= nil then
             if tK == cur.bld then
@@ -1475,6 +1620,18 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
             else
                 sign = dy >= 0 and 1 or -1
                 off = (body:getY() - doorSq:getY()) * sign
+            end
+        elseif cur.near ~= nil and cur.far ~= nil then
+            local dx = cur.far:getX() - cur.near:getX()
+            local dy = cur.far:getY() - cur.near:getY()
+            if math.abs(dx) >= math.abs(dy) then
+                local edge = math.max(cur.near:getX(), cur.far:getX())
+                sign = dx >= 0 and 1 or -1
+                off = (body:getX() - edge) * sign
+            else
+                local edge = math.max(cur.near:getY(), cur.far:getY())
+                sign = dy >= 0 and 1 or -1
+                off = (body:getY() - edge) * sign
             end
         end
         local passedOff = BridgeMove.DOOR ~= nil and BridgeMove.DOOR.PASSED or 0.5
@@ -1681,7 +1838,6 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
           BridgeMove.openingWay = nil
         BridgeMove.openingBlocked = nil
         BridgeMove.doorFail = nil
-        BridgeMove.gapWay = nil
         local sameSig = tostring(bK) .. "|" .. tostring(tK) .. "|"
             .. math.floor(body:getX()) .. "," .. math.floor(body:getY())
         if BridgeRoute.sameEnclSig ~= sameSig then
@@ -1704,7 +1860,7 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
     end
     if building == nil then
         if sticky then
-            if cur.arrived and cur.kind == "door" and cur.far ~= nil then
+            if cur.arrived and (cur.kind == "door" or cur.kind == "arch") and cur.far ~= nil then
                 return cur.far:getX() + 0.5, cur.far:getY() + 0.5, cur.far:getZ()
             end
             return cur.x, cur.y, cur.z
@@ -1715,7 +1871,10 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
     end
 
     local way = BridgeMove.openingWay
-    if way ~= nil and not sticky and way.bld ~= (leaving and bK or tK) then way = nil BridgeMove.openingWay = nil end
+    if way ~= nil and (way.interior or (not sticky and way.bld ~= (leaving and bK or tK))) then
+        way = nil
+        BridgeMove.openingWay = nil
+    end
     if way ~= nil then
         enclosureEv("reuse")
         if way.arrived then
@@ -1793,15 +1952,33 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                 end
                 stateEv("reuse-arrived-door", "nil")
                 return nil
+            elseif way.kind == "arch" then
+                if way.far ~= nil then
+                    stateEv("reuse-arrived-arch", "far")
+                    return way.far:getX() + 0.5, way.far:getY() + 0.5, way.far:getZ()
+                end
+                stateEv("reuse-arrived-arch", "nil")
+                return nil
             end
             return nil
         end
         local d = dist2d(body:getX(), body:getY(), way.x, way.y)
-        if d < (way.best or math.huge) - 0.3 then way.best, way.bestAt = d, Bridge.time end
+        if d < (way.best or math.huge) - 0.3 then
+            way.best, way.bestAt = d, Bridge.time
+            if BridgeRoute.state.openingStalls ~= nil and way.key ~= nil then
+                BridgeRoute.state.openingStalls[way.key] = nil
+            end
+        end
         local onNear = way.near ~= nil
             and bsq:getX() == way.near:getX() and bsq:getY() == way.near:getY()
         local arrived = onNear and (way.kind == "window" or d <= 0.9)
         if arrived then
+            if way.kind == "arch" and way.far ~= nil then
+                way.arrived = true
+                way.arrivedAt = Bridge.time
+                stateEv("reuse-arrive-arch", "far")
+                return way.far:getX() + 0.5, way.far:getY() + 0.5, way.far:getZ()
+            end
             if way.kind == "door" and way.far ~= nil then
                 local ready = doorReadyToCross(way)
                 if ready == nil then
@@ -1847,7 +2024,12 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                 return ap[1].x, ap[1].y, ap[1].z
             end
         elseif way.bld ~= nil and way.near ~= nil then
-            local wps = approachPathFor(body, way, bsq, bz)
+            local wps, blocked = approachPathFor(body, way, bsq, bz)
+            if blocked then
+                stateEv("reuse-approach-blocked", "nil")
+                log(sformat("approach interior blocked key=%s", tostring(way.key)))
+                return nil
+            end
             if wps ~= nil then
                 way.approachPath = wps
                 way.approachBest = math.huge
@@ -1860,10 +2042,21 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
         if Bridge.time - way.bestAt > 240 then
             if dist2d(body:getX(), body:getY(), way.x, way.y) <= 1.5 then
                 log("opening waypoint: no progress at the opening, blacklisting")
-                if way.obj ~= nil then pcall(function() BridgeMove.DOOR.blacklistDoor(body, way.obj, "no progress") end) end
+                if way.obj ~= nil or way.key ~= nil then
+                    pcall(function() BridgeMove.DOOR.blacklistDoor(body, way.obj, "no progress", way.key) end)
+                end
             else
                 log("opening waypoint: no progress away from the opening, detouring")
-                pcall(function() BridgeRoute.detour(body, gx, gy, body:getZ(), BridgeRoute.state, { ticks = 150 }) end)
+                local det = nil
+                pcall(function() det = BridgeRoute.detour(body, way.x, way.y, body:getZ(), BridgeRoute.state, { ticks = 150 }) end)
+                local stalls = BridgeRoute.state.openingStalls
+                if det == nil and stalls ~= nil and way.key ~= nil then
+                    stalls[way.key] = (stalls[way.key] or 0) + 1
+                    log(sformat("opening remote stall key=%s n=%d", tostring(way.key), stalls[way.key]))
+                    if stalls[way.key] >= 2 and (way.obj ~= nil or way.key ~= nil) then
+                        pcall(function() BridgeMove.blacklistDoor(body, way.obj, "remote stall", way.key) end)
+                    end
+                end
             end
             stateEv("reuse-noprogress", "nil")
             BridgeMove.openingWay = nil
@@ -1924,7 +2117,9 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                 pcall(function()
                     for _, d in ipairs(BridgeDoors.exteriorOpenings(building, bz)) do
                         local bar = false
-                        pcall(function() bar = d.obj:isBarricaded() == true end)
+                        if d.obj ~= nil then
+                            pcall(function() bar = d.obj:isBarricaded() == true end)
+                        end
                         if bar then reason = "barricade" break end
                     end
                 end)
@@ -1943,7 +2138,7 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                 if reason == "locked" then
                     pcall(function()
                         for _, d in ipairs(BridgeDoors.exteriorOpenings(building, bz)) do
-                            if d.kind == "window" then
+                            if d.kind == "window" and d.obj ~= nil then
                                 local climb = false
                                 pcall(function() climb = d.obj:isBarricaded() ~= true end)
                                 if not climb then reason = "unclimbable" break end
@@ -1993,7 +2188,7 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
     local doors, wins = 0, 0
     pcall(function()
         for _, d in ipairs(BridgeDoors.exteriorOpenings(building, bz)) do
-            if d.kind == "door" then doors = doors + 1 else wins = wins + 1 end
+            if d.kind == "door" or d.kind == "arch" then doors = doors + 1 else wins = wins + 1 end
         end
     end)
     log(string.format("opening route %s key=%s near=%d,%d far=%d,%d t=%d doors=%d wins=%d",
@@ -2012,6 +2207,12 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
       local onNear = bsq:getX() == plan.near:getX() and bsq:getY() == plan.near:getY()
       local arrived = onNear and (plan.kind == "window" or dist2d(body:getX(), body:getY(), nx, ny) <= 0.9)
       if arrived then
+          if plan.kind == "arch" and plan.far ~= nil then
+              way.arrived = true
+              way.arrivedAt = Bridge.time
+              stateEv("select-arrived-arch", "far")
+              return plan.far:getX() + 0.5, plan.far:getY() + 0.5, plan.far:getZ()
+          end
           if plan.kind == "door" and plan.far ~= nil then
               local ready = doorReadyToCross(way)
               if ready == nil then
@@ -2034,6 +2235,20 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
           end
       end
       stateEv("select", "near")
+      local wps, blocked = approachPathFor(body, way, bsq, bz)
+      if blocked then
+          stateEv("select-approach-blocked", "nil")
+          log(sformat("approach interior blocked key=%s", tostring(way.key)))
+          return nil
+      end
+      if wps ~= nil then
+          way.approachPath = wps
+          way.approachBest = math.huge
+          way.bestAt = Bridge.time
+          BridgeRoute.state.openingSince = Bridge.time
+          stateEv("select-approach", "approach")
+          return wps[1].x, wps[1].y, wps[1].z
+      end
       return nx, ny, bz
   end
 

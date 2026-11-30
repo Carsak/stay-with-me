@@ -5078,5 +5078,12 @@
     "IGUI_NotAlone_Say_ChoreStartRoamWindow": "Mal zum Fenster schauen.",
     "IGUI_NotAlone_Say_ChoreStartRoamKitchen": "Ich sehe nach, was wir haben.",
     "IGUI_NotAlone_Say_ChoreStartRoamDoor": "Ich prÃ¼fe die TÃ¼r.",
-    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Ich schaue mich um."
+    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Ich schaue mich um.",
+    "IGUI_NotAlone_ChoreLightsOn": "Licht an",
+    "IGUI_NotAlone_ChoreLightsOff": "Licht aus",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Licht-an-Stunden",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Licht-aus-Stunden",
+    "IGUI_NotAlone_ChoreOutsideHours": "Ausserhalb der Zeiten",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "Ich mache das Licht an.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "Ich mache das Licht aus."
 }

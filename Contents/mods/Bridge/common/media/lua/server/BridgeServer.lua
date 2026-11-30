@@ -1620,6 +1620,22 @@ BridgeServer.Commands.state = function(player, args)
             end
         end
     end
+    if args.lightHours ~= nil then
+        local hours = BridgeData.cleanLightHours(args.lightHours)
+        if hours ~= nil then
+            local old = BridgeData.cleanLightHours(rec.lightHours) or {}
+            local same = true
+            for _, id in ipairs({ "lightsOn", "lightsOff" }) do
+                local a, b = old[id], hours[id]
+                if (a == nil) ~= (b == nil) then same = false break end
+                if a ~= nil and b ~= nil and (a.from ~= b.from or a.to ~= b.to) then same = false break end
+            end
+            if not same then
+                rec.lightHours = hours
+                changed = true
+            end
+        end
+    end
     if args.chores ~= nil then
         local chores = BridgeData.cleanChores(args.chores)
         if chores ~= nil then

@@ -5362,5 +5362,12 @@
     "IGUI_NotAlone_Say_SmokeStart": "Let me have a smoke.",
     "IGUI_NotAlone_Say_SmokeDone": "That hit the spot.",
     "IGUI_NotAlone_Say_SmokeNoCigarette": "I don't have a cigarette.",
-    "IGUI_NotAlone_Say_SmokeNoLighter": "I need a light."
+    "IGUI_NotAlone_Say_SmokeNoLighter": "I need a light.",
+    "IGUI_NotAlone_ChoreLightsOn": "Lights on",
+    "IGUI_NotAlone_ChoreLightsOff": "Lights off",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Lights on hours",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Lights off hours",
+    "IGUI_NotAlone_ChoreOutsideHours": "Outside hours",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "I'll put the lights on.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "I'll turn the lights off."
 }

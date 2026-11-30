@@ -1699,12 +1699,12 @@ function U.lightObjectAt(target)
 end
 
 
-function U.lightStand(body, obj)
+function U.lightStand(body, obj, farSide)
     local stand = nil
     local opp = nil
     pcall(function() opp = obj.getOppositeSquare end)
     if type(opp) == "function" then
-        stand = BridgeTask.doorStand(body, obj, "light")
+        stand = BridgeTask.doorStand(body, obj, "light", farSide)
     end
     local dsq = nil
     pcall(function() dsq = obj:getSquare() end)
@@ -1721,9 +1721,21 @@ function U.lightStand(body, obj)
     end
     local standSq = nil
     if stand ~= nil then pcall(function() standSq = getCell():getGridSquare(stand.x, stand.y, stand.z) end) end
-    if usable(standSq) then return stand end
+    local failedStand = nil
+    if farSide and BridgeTask.openingStand ~= nil
+            and BridgeTask.openingStandTarget == BridgeTask.current then
+        failedStand = BridgeTask.openingStand
+    end
+    if usable(standSq) and not (failedStand ~= nil
+            and stand.x == failedStand.x and stand.y == failedStand.y) then
+        return stand
+    end
     if dsq == nil then return stand end
-    local best, bestD = nil, nil
+    local fromK = -1
+    if from ~= nil and BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+        pcall(function() fromK = BridgeDoors.enclosureKey(from) end)
+    end
+    local best, bestD, bestSame = nil, nil, nil
     local bx, by = body:getX(), body:getY()
     local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
     for i = 1, #dirs do
@@ -1731,13 +1743,33 @@ function U.lightStand(body, obj)
         local nsq = nil
         pcall(function() nsq = getCell():getGridSquare(nx, ny, dsq:getZ()) end)
         if usable(nsq) then
-            local d = (nx - bx) ^ 2 + (ny - by) ^ 2
-            if best == nil or d < bestD then
-                best, bestD = { x = nx, y = ny, z = dsq:getZ() }, d
+            local skip = failedStand ~= nil
+                and nx == failedStand.x and ny == failedStand.y
+            if not skip then
+                local same = false
+                if fromK ~= -1 and BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+                    local nk = -1
+                    pcall(function() nk = BridgeDoors.enclosureKey(nsq) end)
+                    same = nk == fromK
+                end
+                local d = (nx - bx) ^ 2 + (ny - by) ^ 2
+                local better = false
+                if best == nil then
+                    better = true
+                elseif farSide ~= true and same ~= bestSame then
+                    better = same == true
+                elseif same == bestSame and d < bestD then
+                    better = true
+                end
+                if better then
+                    best, bestD, bestSame = { x = nx, y = ny, z = dsq:getZ() }, d, same
+                end
             end
         end
     end
-    return best or stand
+    if best ~= nil then return best end
+    if farSide then return nil end
+    return stand
 end
 
 
@@ -1780,7 +1812,7 @@ U.lightSpec = {
     objectAt = function(target) return U.lightObjectAt(target) end,
     isOpen = function(obj) return U.lightOn(obj) end,
     blocked = function(obj, mode) return U.lightBlocked(obj, mode) end,
-    stand = function(body, obj) return U.lightStand(body, obj) end,
+    stand = function(body, obj, farSide) return U.lightStand(body, obj, farSide) end,
     beginAct = function(body, obj, mode)
         if BridgeTask.windowProgressSaid ~= true then
             BridgeTask.windowProgressSaid = true
@@ -1862,6 +1894,7 @@ function BridgeTask.closeOpenedDoors()
     local red = BridgeData ~= nil and BridgeData.owner() or nil
     if red ~= nil then pcall(function() rsq = red:getCurrentSquare() end) end
     local n = 0
+    local kept = 0
     for i = #list, 1, -1 do
         local rec = list[i]
         local door = rec ~= nil and rec.door or nil
@@ -1880,6 +1913,7 @@ function BridgeTask.closeOpenedDoors()
                 end
                 if skip then
                     keep = true
+                    kept = kept + 1
                 else
                     table.remove(list, i)
                     local ok, done = pcall(function() return BridgeMove.toggleDoor(body, door, rec.kind) == true end)
@@ -1891,6 +1925,9 @@ function BridgeTask.closeOpenedDoors()
         else
             table.remove(list, i)
         end
+    end
+    if BridgeLog ~= nil and BridgeLog.on() then
+        U.log(string.format("despawn close sweep n=%d kept=%d", n, kept))
     end
     return n
 end
@@ -6375,6 +6412,7 @@ BridgeTask.routeObstacle = U.routeObstacle
 BridgeTask.routeAway = U.routeAway
 BridgeTask.routeAbort = U.routeAbort
 BridgeTask.doorDebugDist = U.doorDebugDist
+BridgeTask.roomExitCount = U.roomExitCount
 BridgeTask.playerOnSquare = playerOnSquare
 
 

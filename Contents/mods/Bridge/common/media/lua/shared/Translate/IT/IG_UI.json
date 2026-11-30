@@ -5038,5 +5038,12 @@
     "IGUI_NotAlone_Say_ChoreStartRoamWindow": "Do un'occhiata alla finestra.",
     "IGUI_NotAlone_Say_ChoreStartRoamKitchen": "Vedo cosa abbiamo.",
     "IGUI_NotAlone_Say_ChoreStartRoamDoor": "Controllo la porta.",
-    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Do un'occhiata in giro."
+    "IGUI_NotAlone_Say_ChoreStartRoamShelf": "Do un'occhiata in giro.",
+    "IGUI_NotAlone_ChoreLightsOn": "Accendi luci",
+    "IGUI_NotAlone_ChoreLightsOff": "Spegni luci",
+    "IGUI_NotAlone_ChoreLightsOnHours": "Ore accensione",
+    "IGUI_NotAlone_ChoreLightsOffHours": "Ore spegnimento",
+    "IGUI_NotAlone_ChoreOutsideHours": "Fuori orario",
+    "IGUI_NotAlone_Say_ChoreStartLightsOn": "Accendo le luci.",
+    "IGUI_NotAlone_Say_ChoreStartLightsOff": "Spengo le luci."
 }

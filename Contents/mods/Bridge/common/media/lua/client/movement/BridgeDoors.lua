@@ -432,11 +432,12 @@ function BridgeDoors.isClimbable(obj)
     return yes
 end
 
-function BridgeDoors.isOpenableWindow(obj)
+function BridgeDoors.isOpenableWindow(obj, fromInside)
     local yes = false
     pcall(function()
         yes = obj ~= nil and instanceof(obj, "IsoWindow") and not obj:IsOpen() and not obj:isSmashed()
-            and not obj:isDestroyed() and not obj:isLocked() and not obj:isPermaLocked() and not obj:isBarricaded()
+            and not obj:isDestroyed() and (fromInside == true or not obj:isLocked())
+            and not obj:isPermaLocked() and not obj:isBarricaded()
     end)
     return yes
 end
@@ -740,6 +741,39 @@ local function addOpening(list, obj, kind, buildingId)
     end
 end
 
+local function addArch(list, sq, north, buildingId, bidOf)
+    local cell = getCell()
+    if cell == nil then return end
+    local other = cell:getGridSquare(
+        sq:getX() - (north and 0 or 1),
+        sq:getY() - (north and 1 or 0),
+        sq:getZ())
+    if other == nil then return end
+    local ia, ib = bidOf(sq), bidOf(other)
+    local inside, outside = nil, nil
+    if ia == buildingId and ib ~= buildingId then
+        inside, outside = sq, other
+    elseif ib == buildingId and ia ~= buildingId then
+        inside, outside = other, sq
+    else
+        return
+    end
+    local open = false
+    pcall(function()
+        if sq:isBlockedTo(other) or other:isBlockedTo(sq) then return end
+        if sq:isWallTo(other) or sq:isWindowTo(other) or sq:isDoorTo(other) then return end
+        if sq:isHoppableTo(other) or other:isHoppableTo(sq) then return end
+        if BridgeMove ~= nil and BridgeMove.edgeBetween ~= nil
+                and BridgeMove.edgeBetween(nil, sq, other) ~= nil then return end
+        if not inside:TreatAsSolidFloor() or not outside:TreatAsSolidFloor() then return end
+        open = true
+    end)
+    if open then
+        local key = sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() .. (north and "N" or "W")
+        list[#list + 1] = { obj = nil, kind = "arch", inside = inside, outside = outside, key = key }
+    end
+end
+
 local function scanBuilding(building, z)
     local list = {}
     local def = nil
@@ -751,19 +785,37 @@ local function scanBuilding(building, z)
     pcall(function() id = building:getID() end)
     if id == nil then return list end
     local cell = getCell()
+    local bidMemo = {}
+    local function bidOf(sq)
+        if sq == nil then return nil end
+        local k = sq:getX() * 100000 + sq:getY()
+        local v = bidMemo[k]
+        if v == nil then
+            v = BridgeDoors.buildingId(sq)
+            if v == nil then v = false end
+            bidMemo[k] = v
+        end
+        if v == false then return nil end
+        return v
+    end
     for x = x1, x2 do
         for y = y1, y2 do
             local sq = cell:getGridSquare(x, y, z)
             if sq ~= nil then
                 for n = 1, 2 do
                     local north = n == 1
-                    addOpening(list, BridgeDoors.doorOnEdge(sq, north), "door", id)
-                    addOpening(list, BridgeDoors.windowOnEdge(sq, north), "window", id)
+                    local door = BridgeDoors.doorOnEdge(sq, north)
+                    local win = BridgeDoors.windowOnEdge(sq, north)
                     local frame = BridgeDoors.frameOnEdge(sq, north)
+                    addOpening(list, door, "door", id)
+                    addOpening(list, win, "window", id)
                     if frame ~= nil then
                         local has = true
                         pcall(function() has = frame:hasWindow() end)
                         if not has then addOpening(list, frame, "window", id) end
+                    end
+                    if door == nil and win == nil and frame == nil then
+                        addArch(list, sq, north, id, bidOf)
                     end
                 end
             end
@@ -795,7 +847,9 @@ function BridgeDoors.debugOpenings(building, z, leaving)
         for i = 1, #list do
             local d = list[i]
             local why = "?"
-            if d.kind == "door" then
+            if d.kind == "arch" then
+                why = "open"
+            elseif d.kind == "door" then
                 if d.obj:IsOpen() then why = "open"
                 elseif d.obj:isBarricaded() then why = "barricaded"
                 elseif d.obj:isObstructed() then why = "obstructed"
@@ -808,8 +862,15 @@ function BridgeDoors.debugOpenings(building, z, leaving)
                 else why = "window-no" end
             end
             local sx, sy = -1, -1
-            pcall(function() local s = d.obj:getSquare(); sx, sy = s:getX(), s:getY() end)
-            if d.kind == "door" then
+            if d.kind == "arch" then
+                pcall(function() sx, sy = d.inside:getX(), d.inside:getY() end)
+            else
+                pcall(function() local s = d.obj:getSquare(); sx, sy = s:getX(), s:getY() end)
+            end
+            if d.kind == "arch" then
+                parts[#parts + 1] = string.format("%s:%s@%d,%d in=%s out=%s", d.kind, why, sx, sy,
+                    tostring(d.inside ~= nil), tostring(d.outside ~= nil))
+            elseif d.kind == "door" then
                 local kinfo = "-"
                 if why == "locked" or why == "barricaded" or why == "obstructed" then
                     kinfo = BridgeDoors.keyWhy(d.obj, nil)
@@ -830,7 +891,8 @@ function BridgeDoors.findOpening(building, z, fromX, fromY, toX, toY, leaving, d
     local cands = {}
     for i = 1, #list do
         local d = list[i]
-        if (avoid == nil or not avoid[d.key]) and d.obj:getSquare() ~= nil then
+        local alive = d.kind == "arch" or (d.obj ~= nil and d.obj:getSquare() ~= nil)
+        if (avoid == nil or not avoid[d.key]) and alive then
             local extra = nil
             if d.kind == "door" then
                 if d.obj:IsOpen() then
@@ -840,10 +902,17 @@ function BridgeDoors.findOpening(building, z, fromX, fromY, toX, toY, leaving, d
                 elseif logReject ~= nil then
                     logReject(d, avoid, fromX, fromY, leaving)
                 end
+            elseif d.kind == "arch" then
+                local clear = false
+                pcall(function()
+                    clear = BridgeDoors.canClimbAcross(d.inside, d.outside)
+                        and not d.inside:isBlockedTo(d.outside)
+                end)
+                if clear then extra = 0 end
             elseif d.kind == "window" and BridgeDoors.canClimbAcross(d.inside, d.outside) then
                 if BridgeDoors.isClimbable(d.obj) then
                     extra = BridgeDoors.WINDOW_PENALTY
-                elseif BridgeDoors.isOpenableWindow(d.obj) then
+                elseif BridgeDoors.isOpenableWindow(d.obj, leaving) then
                     extra = BridgeDoors.WINDOW_PENALTY + BridgeDoors.CLOSED_WINDOW_PENALTY
                 end
             end
@@ -884,15 +953,20 @@ function BridgeDoors.findOpening(building, z, fromX, fromY, toX, toY, leaving, d
     local cap = nearest + BridgeDoors.DETOUR_CAP
     local nearW = leaving and 0.5 or 1.0
     local reachFilter = false
-    if not leaving and BridgeDoors.canReachInterior ~= nil then
-        local toSq = nil
-        pcall(function() toSq = getCell():getGridSquare(math.floor(toX), math.floor(toY), z) end)
-        if toSq ~= nil then
+    if BridgeDoors.canReachInterior ~= nil then
+        local refSq = nil
+        local rx, ry = leaving and fromX or toX, leaving and fromY or toY
+        pcall(function() refSq = getCell():getGridSquare(math.floor(rx), math.floor(ry), z) end)
+        if refSq ~= nil then
             local anyOk = false
             for i = 1, #cands do
                 local p = cands[i]
                 local ok = false
-                pcall(function() ok = BridgeDoors.canReachInterior(p.far, toSq) end)
+                if leaving then
+                    pcall(function() ok = BridgeDoors.canReachInterior(refSq, p.near) end)
+                else
+                    pcall(function() ok = BridgeDoors.canReachInterior(p.far, refSq) end)
+                end
                 p.reachOk = ok
                 if ok then anyOk = true end
             end
@@ -906,7 +980,7 @@ function BridgeDoors.findOpening(building, z, fromX, fromY, toX, toY, leaving, d
         p.score = score
         p.inCap = p.dNear <= cap
         if not reachFilter or p.reachOk then
-            if p.kind == "door" and (bestDoorScore == nil or score < bestDoorScore) then
+            if (p.kind == "door" or p.kind == "arch") and (bestDoorScore == nil or score < bestDoorScore) then
                 bestDoor, bestDoorScore = p, score
             elseif p.kind == "window" and (bestWinScore == nil or score < bestWinScore) then
                 bestWin, bestWinScore = p, score
@@ -928,7 +1002,7 @@ function BridgeDoors.findOpening(building, z, fromX, fromY, toX, toY, leaving, d
             local tag = "-"
             if p ~= nil and c == p then
                 tag = "chosen"
-            elseif c.kind == "door" and c == bestDoor then
+            elseif (c.kind == "door" or c.kind == "arch") and c == bestDoor then
                 tag = "bestDoor"
             elseif c.kind == "window" and c == bestWin then
                 tag = "bestWin"

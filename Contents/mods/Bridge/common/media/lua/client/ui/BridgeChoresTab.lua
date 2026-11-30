@@ -5,6 +5,7 @@
 require "ISUI/ISPanel"
 require "ISUI/ISScrollingListBox"
 require "ISUI/ISButton"
+require "ISUI/ISComboBox"
 
 BridgeChoresTab = ISPanel:derive("BridgeChoresTab")
 
@@ -14,8 +15,14 @@ local GAP = 4
 local MAX_LIST_H = 260
 local RUN_W = 38
 local RUN_MARGIN = 14
+local HOURS_H = 3
 
 BridgeChoresTab.RUN_W = RUN_W
+
+local HOUR_ROWS = {
+    { id = "lightsOn", label = "ChoreLightsOnHours" },
+    { id = "lightsOff", label = "ChoreLightsOffHours" },
+}
 
 local DEBUG_BUTTONS = {
     { key = "rescan", label = "ChoreDebugRescan" },
@@ -89,7 +96,13 @@ function BridgeChoresTab.heightFor(width)
     local listH = math.min(n * rowH + 4, MAX_LIST_H)
     local _, _, debugH = debugMetrics(font)
     local _, hh = hintLines(width)
-    return PAD + hh + listH + debugH + PAD
+    return PAD + hh + listH + BridgeChoresTab.hoursHeight() + debugH + PAD
+end
+
+function BridgeChoresTab.hoursHeight()
+    local font = bodyFont()
+    local rowH = math.max(getTextManager():getFontHeight(font) + ROW_PAD * 2, 20)
+    return GAP + HOURS_H * rowH + GAP
 end
 
 BridgeChoresList = ISScrollingListBox:derive("BridgeChoresList")
@@ -196,7 +209,33 @@ function BridgeChoresTab:createChildren()
     self:addChild(self.list)
 
     local _, btnH, _ = debugMetrics(font)
-    self.debugY = PAD + self.hintH + listH + GAP
+    self.hoursY = PAD + self.hintH + listH + GAP
+    self.hours = {}
+    local hourRowH = self.rowH
+    for i = 1, #HOUR_ROWS do
+        local spec = HOUR_ROWS[i]
+        local y = self.hoursY + (i - 1) * hourRowH
+        local labelW = math.max(60, math.floor((self.width - PAD * 2) * 0.34))
+        local comboW = math.max(40, math.floor((self.width - PAD * 3 - labelW) / 2))
+        local fromCombo = ISComboBox:new(PAD + labelW, y, comboW, hourRowH, self, BridgeChoresTab.onHour)
+        fromCombo:initialise()
+        fromCombo:instantiate()
+        fromCombo.borderColor = { r = 1, g = 1, b = 1, a = 0.1 }
+        fromCombo.which = "from"
+        fromCombo.rowId = spec.id
+        for h = 0, 23 do fromCombo:addOptionWithData(string.format("%02d:00", h), h) end
+        self:addChild(fromCombo)
+        local toCombo = ISComboBox:new(PAD + labelW + comboW + PAD, y, comboW, hourRowH, self, BridgeChoresTab.onHour)
+        toCombo:initialise()
+        toCombo:instantiate()
+        toCombo.borderColor = { r = 1, g = 1, b = 1, a = 0.1 }
+        toCombo.which = "to"
+        toCombo.rowId = spec.id
+        for h = 0, 23 do toCombo:addOptionWithData(string.format("%02d:00", h), h) end
+        self:addChild(toCombo)
+        self.hours[i] = { label = tr(spec.label), labelX = PAD, labelY = y, from = fromCombo, to = toCombo }
+    end
+    self.debugY = self.hoursY + BridgeChoresTab.hoursHeight() - GAP
     self.debugLineH = getTextManager():getFontHeight(font) + 2
     self.btnH = btnH
     local bw = math.max(60, math.floor((self.width - PAD * 3) / 2))
@@ -216,6 +255,72 @@ function BridgeChoresTab:createChildren()
         self.debugButtons[#self.debugButtons + 1] = btn
     end
     self:refresh()
+end
+
+function BridgeChoresTab:applyHeight(h)
+    self:setHeight(h)
+    if self.list == nil then return end
+    local font = self.font or bodyFont()
+    local n = BridgeData ~= nil and BridgeData.CHORE_IDS and #BridgeData.CHORE_IDS or 0
+    local rowH = self.rowH or math.max(getTextManager():getFontHeight(font) + ROW_PAD * 2, 20)
+    local listH = math.min(n * rowH + 4, MAX_LIST_H)
+    local _, btnH, debugH = debugMetrics(font)
+    local fixed = PAD + (self.hintH or 0) + BridgeChoresTab.hoursHeight() + debugH + PAD
+    local room = h - fixed
+    if room < listH then listH = math.max(rowH, room) end
+    self.list:setY(PAD + (self.hintH or 0))
+    self.list:setHeight(listH)
+    self.hoursY = PAD + (self.hintH or 0) + listH + GAP
+    if self.hours ~= nil then
+        for i = 1, #self.hours do
+            local entry = self.hours[i]
+            if entry ~= nil then
+                local y = self.hoursY + (i - 1) * rowH
+                entry.labelY = y
+                if entry.from ~= nil then entry.from:setY(y) end
+                if entry.to ~= nil then entry.to:setY(y) end
+            end
+        end
+    end
+    self.debugY = self.hoursY + BridgeChoresTab.hoursHeight() - GAP
+    self.debugLineH = getTextManager():getFontHeight(font) + 2
+    self.btnH = btnH
+    if self.debugButtons ~= nil then
+        local bw = math.max(60, math.floor((self.width - PAD * 3) / 2))
+        local by = self.debugY + self.debugLineH + GAP
+        for i = 1, #self.debugButtons do
+            local col = (i - 1) % 2
+            local row = math.floor((i - 1) / 2)
+            self.debugButtons[i]:setX(PAD + col * (bw + PAD))
+            self.debugButtons[i]:setY(by + row * (btnH + GAP))
+        end
+    end
+end
+
+function BridgeChoresTab:onHour(combo)
+    if combo == nil then return end
+    local v = combo:getSelectedData()
+    if v == nil or combo.rowId == nil or combo.which == nil then return end
+    if Bridge ~= nil and type(Bridge.setLightHours) == "function" then
+        Bridge.setLightHours(combo.rowId, combo.which, v)
+    end
+    if BridgeChores ~= nil and type(BridgeChores.clearStatus) == "function" then
+        pcall(BridgeChores.clearStatus)
+    end
+end
+
+function BridgeChoresTab:refreshHours()
+    if self.hours == nil or BridgeData == nil then return end
+    local rec = Bridge ~= nil and Bridge.store or nil
+    for i = 1, #self.hours do
+        local entry = self.hours[i]
+        local spec = HOUR_ROWS[i]
+        if entry ~= nil and spec ~= nil then
+            local from, to = BridgeData.lightWindowOf(rec, spec.id)
+            if from ~= nil and entry.from:getSelectedData() ~= from then entry.from:selectData(from) end
+            if to ~= nil and entry.to:getSelectedData() ~= to then entry.to:selectData(to) end
+        end
+    end
 end
 
 function BridgeChoresTab:refresh()
@@ -240,6 +345,7 @@ function BridgeChoresTab:refresh()
     end
     list.selected = 1
     if self.debugResult == nil then self.debugResult = tr("ChoreDebugHint") end
+    self:refreshHours()
     self.refreshAt = Bridge ~= nil and Bridge.tick or 0
 end
 
@@ -251,6 +357,7 @@ function BridgeChoresTab:refreshStatuses()
         item.status = BridgeChores.status(item.id)
         if BridgeData ~= nil then item.on = BridgeData.choreOn(rec, item.id) == true end
     end
+    self:refreshHours()
     self:refreshButtons()
     self.refreshAt = Bridge ~= nil and Bridge.tick or 0
 end
@@ -322,6 +429,15 @@ function BridgeChoresTab:render()
     if self.debugY ~= nil then
         self:drawText(fitText(font, self.debugResult or "", self.width - PAD * 2), PAD, self.debugY,
             0.82, 0.86, 0.72, 1, font)
+    end
+    if self.hours ~= nil then
+        for i = 1, #self.hours do
+            local entry = self.hours[i]
+            if entry ~= nil then
+                local y = entry.labelY + math.floor((self.rowH - getTextManager():getFontHeight(font)) / 2)
+                self:drawText(entry.label, entry.labelX, y, 0.85, 0.85, 0.85, 1, font)
+            end
+        end
     end
 end
 

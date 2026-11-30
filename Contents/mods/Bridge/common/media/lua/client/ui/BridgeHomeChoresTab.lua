@@ -28,7 +28,7 @@ local function btnH()
 end
 
 function BridgeHomeChoresTab.switchHeight()
-    return PAD + btnH() + PAD
+    return PAD + btnH()
 end
 
 function BridgeHomeChoresTab.heightFor(width)
@@ -122,7 +122,11 @@ function BridgeHomeChoresTab:applyHeight(h)
         self.homePage:setY(switchH)
     end
     if self.choresPage ~= nil then
-        self.choresPage:setHeight(pageH)
+        if type(self.choresPage.applyHeight) == "function" then
+            self.choresPage:applyHeight(pageH)
+        else
+            self.choresPage:setHeight(pageH)
+        end
         self.choresPage:setY(switchH)
     end
 end

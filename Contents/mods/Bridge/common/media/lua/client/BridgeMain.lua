@@ -4062,6 +4062,29 @@ function Bridge.setChore(id, on)
 end
 
 
+function Bridge.setLightHours(id, which, hour)
+    if id ~= "lightsOn" and id ~= "lightsOff" then return "bad light row: " .. tostring(id) end
+    if which ~= "from" and which ~= "to" then return "bad light field: " .. tostring(which) end
+    local h = tonumber(hour)
+    if h == nil or h ~= h then return "bad hour: " .. tostring(hour) end
+    local hours = BridgeData.lightHoursOf(Bridge.store)
+    local sub = hours[id]
+    if sub == nil then sub = { from = 0, to = 0 } end
+    sub[which] = math.floor(h)
+    local clean = BridgeData.cleanLightHours(hours)
+    if clean == nil then return "bad light hours" end
+    if Bridge.store ~= nil then Bridge.store.lightHours = clean end
+    if BridgeChores ~= nil and type(BridgeChores.clearStatus) == "function" then
+        pcall(BridgeChores.clearStatus)
+    end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { lightHours = clean }) end)
+    end
+    log("lightHours " .. id .. "." .. which .. "=" .. tostring(clean[id][which]))
+    return id .. "." .. which .. "=" .. tostring(clean[id][which])
+end
+
+
 function Bridge.setLootCat(cat, on)
     if type(cat) ~= "string" or not BridgeData.LOOT_CAT_SET[cat] then
         return "no such loot category: " .. tostring(cat)
