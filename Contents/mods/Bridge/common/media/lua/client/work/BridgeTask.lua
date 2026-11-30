@@ -100,6 +100,7 @@ BridgeTask.LOOT_SRC_TTL = 120
 
 BridgeTask.WALK_NO_PROGRESS = 5 * K.SECOND
 BridgeTask.PATH_FAIL_LIMIT = 2
+BridgeTask.JOB_SAY_MAX = 2
 BridgeTask.WINDOW_TRY_LIMIT = 2
 BridgeTask.WATCHDOG_ENABLED = true
 BridgeTask.WATCHDOG_WINDOW = 60
@@ -1519,7 +1520,7 @@ U.windowSpec = {
         local opening = mode == "open"
         if BridgeTask.windowProgressSaid ~= true then
             BridgeTask.windowProgressSaid = true
-            Bridge.speak(opening and "WindowsOpenProgress" or "WindowsCloseProgress")
+            Bridge.speakJob(opening and "WindowsOpenProgress" or "WindowsCloseProgress")
         end
         if BridgeMove ~= nil then BridgeMove.beginWindow(body, obj, opening) end
     end,
@@ -1615,7 +1616,7 @@ U.curtainSpec = {
         pcall(function() body:setBumpType("Stand") end)
         if BridgeTask.windowProgressSaid ~= true then
             BridgeTask.windowProgressSaid = true
-            Bridge.speak(mode == "open" and "CurtainsOpenProgress" or "CurtainsCloseProgress")
+            Bridge.speakJob(mode == "open" and "CurtainsOpenProgress" or "CurtainsCloseProgress")
         end
     end,
     finishAct = function(body, obj) return BridgeMove.toggleCurtain(body, obj) end,
@@ -4629,7 +4630,7 @@ function BridgeTask.start(kind, targets, corpseDest, opts)
     BridgeTask.choreReady = BridgeTask.chore == true and choreReady or nil
 
     if BridgeTask.chore == true then
-        if choreReady then Bridge.speak(BridgeTask.choreStartKey()) end
+        if choreReady then Bridge.speakJob(BridgeTask.choreStartKey()) end
     else
         local startText = nil
         if kind == "cleanUp" then
@@ -4989,17 +4990,17 @@ function BridgeTask.finish()
                 or finishKind == "closeCurtains" or finishKind == "openCurtains"
                 or finishKind == "lightsOn" or finishKind == "lightsOff")
                 and (BridgeTask.doneCount or 0) == 0 then
-            Bridge.speak("JobNoPath")
+            Bridge.speakJob("JobNoPath")
         elseif finishKind == "openDoors" or finishKind == "closeDoors" then
         elseif (BridgeTask.doneCount or 0) > 0 then
-            Bridge.speak("JobPartialUnreachable")
+            Bridge.speakJob("JobPartialUnreachable")
         elseif not BridgeTask.spokeUnreachable then
 
-            Bridge.speak(BridgeTask.unreachableKey(BridgeTask.blockedReason))
+            Bridge.speakJob(BridgeTask.unreachableKey(BridgeTask.blockedReason))
         elseif U.noPathKey(BridgeTask.blockedReason) ~= "JobNoPath" then
 
 
-            Bridge.speak("JobNoPath")
+            Bridge.speakJob("JobNoPath")
         end
     else
         if finishKind == "closeWindows" or finishKind == "openWindows"
@@ -11959,6 +11960,7 @@ local function sitApplyDown(body, plan)
     pcall(function() body:setVariable("SitOnFurnitureStarted", true) end)
     pcall(function() if face ~= nil then body:faceDirection(face) end end)
     pcall(function() body:setVariable("BumpAnimFinished", false) end)
+    pcall(function() body:setBumpType("") end)
     pcall(function() body:setBumpType("SitChairDown") end)
     return true
 end
@@ -12339,6 +12341,14 @@ function BridgeTask.kinds.sit.update(body)
             BridgeTask.sitCloseAt = nil
         end
         if arrive then
+            local asn = ""
+            pcall(function() asn = tostring(body:getActionStateName()) end)
+            if asn == "bumped" or asn == "walktoward" or asn == "pathfind" then
+                pcall(function() BridgeMove.stopPath(body) end)
+                if BridgeMove ~= nil then BridgeMove.moving = false end
+                BridgeTask.info = "sit: waiting for " .. asn
+                return true
+            end
             pcall(function() BridgeMove.stopPath(body) end)
             if BridgeMove ~= nil then BridgeMove.moving = false end
             Bridge.target = nil
@@ -12378,8 +12388,20 @@ function BridgeTask.kinds.sit.update(body)
     end
 
     if phase == "down" then
+        local asn = ""
+        pcall(function() asn = tostring(body:getActionStateName()) end)
+        if not BridgeTask.sitAnimSeen and (asn == "walktoward" or asn == "pathfind") then
+            BridgeTask.sitWaitTicks = (BridgeTask.sitWaitTicks or 0) + 1
+            if BridgeTask.sitWaitTicks <= 120 then
+                BridgeTask.since = Bridge.time
+                BridgeTask.sitSlideAt = Bridge.time
+                BridgeTask.info = "sit: waiting for " .. asn
+                return true
+            end
+        end
+        BridgeTask.sitWaitTicks = nil
         local dur = 0.9 * K.SECOND
-        local t = (Bridge.time - (BridgeTask.sitSlideAt or BridgeTask.since or Bridge.time)) / dur
+        local t = (Bridge.time - (BridgeTask.sitSlideAt or BridgeTask.since or Bridge.time)) * U.ffMult() / dur
         if t > 1 then t = 1 end
         local e = t * t * (3 - 2 * t)
         local fromX = BridgeTask.sitFromX or plan.standX
@@ -12394,8 +12416,28 @@ function BridgeTask.kinds.sit.update(body)
         pcall(function() bump = tostring(body:getBumpType()) end)
         pcall(function() fin = body:getVariableBoolean("BumpAnimFinished") == true end)
         if bump == "SitChairDown" then BridgeTask.sitAnimSeen = true end
+        if not BridgeTask.sitAnimSeen and bump ~= "SitChairDown" then
+            local asn = ""
+            pcall(function() asn = tostring(body:getActionStateName()) end)
+            if asn == "idle" then
+                BridgeTask.sitRearmAt = (BridgeTask.sitRearmAt or 0)
+                if BridgeTask.sitRearmAt < Bridge.time then
+                    BridgeTask.sitRearmAt = Bridge.time + 0.25 * K.SECOND
+                    pcall(function() body:setVariable("BumpAnimFinished", false) end)
+                    pcall(function() body:setBumpType("") end)
+                    pcall(function() body:setBumpType("SitChairDown") end)
+                    U.log("sit: down clip lost in idle, re-issued")
+                end
+            end
+        end
         local clipDone = BridgeTask.sitAnimSeen and (fin or bump ~= "SitChairDown")
-        if (clipDone and t >= 1) or (Bridge.time - (BridgeTask.since or Bridge.time)) > BridgeTask.SIT_ANIM_MAX then
+        local timedOut = (Bridge.time - (BridgeTask.since or Bridge.time)) * U.ffMult() > BridgeTask.SIT_ANIM_MAX
+        if timedOut and not BridgeTask.sitAnimSeen then
+            U.log("sit: down clip never played, aborting")
+            sitClear(body, plan)
+            return BridgeTask.finish()
+        end
+        if (clipDone and t >= 1) or timedOut then
             pcall(function()
                 body:setX(plan.seatX) body:setY(plan.seatY)
                 body:setLastX(plan.seatX) body:setLastY(plan.seatY)
@@ -12485,7 +12527,7 @@ function BridgeTask.kinds.sit.update(body)
 
     if phase == "up" then
         local dur = 0.9 * K.SECOND
-        local t = (Bridge.time - (BridgeTask.since or Bridge.time)) / dur
+        local t = (Bridge.time - (BridgeTask.since or Bridge.time)) * U.ffMult() / dur
         if t > 1 then t = 1 end
         local e = t * t * (3 - 2 * t)
         local nx = plan.seatX + (plan.standX - plan.seatX) * e
@@ -12496,7 +12538,7 @@ function BridgeTask.kinds.sit.update(body)
         pcall(function() fin = body:getVariableBoolean("BumpAnimFinished") == true end)
         if bump == "SitChairUp" then BridgeTask.sitAnimSeen = true end
         local clipDone = BridgeTask.sitAnimSeen and (fin or bump ~= "SitChairUp")
-        if (clipDone and t >= 1) or (Bridge.time - (BridgeTask.since or Bridge.time)) > BridgeTask.SIT_ANIM_MAX then
+        if (clipDone and t >= 1) or (Bridge.time - (BridgeTask.since or Bridge.time)) * U.ffMult() > BridgeTask.SIT_ANIM_MAX then
             sitClear(body, plan)
             return BridgeTask.finish()
         end
@@ -12861,6 +12903,14 @@ function BridgeTask.kinds.read.update(body)
             return true
         end
         if walk == "arrived" then
+            local asn = ""
+            pcall(function() asn = tostring(body:getActionStateName()) end)
+            if asn == "bumped" or asn == "walktoward" or asn == "pathfind" then
+                pcall(function() BridgeMove.stopPath(body) end)
+                if BridgeMove ~= nil then BridgeMove.moving = false end
+                BridgeTask.info = "read: waiting for " .. asn
+                return true
+            end
             pcall(function() BridgeMove.stopPath(body) end)
             if BridgeMove ~= nil then BridgeMove.moving = false end
             BridgeTask.readPhase = "down"
@@ -12880,8 +12930,20 @@ function BridgeTask.kinds.read.update(body)
             BridgeTask.readPhase = "pick"
             return true
         end
+        local asn = ""
+        pcall(function() asn = tostring(body:getActionStateName()) end)
+        if not BridgeTask.readAnimSeen and (asn == "walktoward" or asn == "pathfind") then
+            BridgeTask.readWaitTicks = (BridgeTask.readWaitTicks or 0) + 1
+            if BridgeTask.readWaitTicks <= 120 then
+                BridgeTask.since = Bridge.time
+                BridgeTask.sitSlideAt = Bridge.time
+                BridgeTask.info = "read: waiting for " .. asn
+                return true
+            end
+        end
+        BridgeTask.readWaitTicks = nil
         local dur = 0.9 * K.SECOND
-        local t = (Bridge.time - (BridgeTask.sitSlideAt or BridgeTask.since or Bridge.time)) / dur
+        local t = (Bridge.time - (BridgeTask.sitSlideAt or BridgeTask.since or Bridge.time)) * U.ffMult() / dur
         if t > 1 then t = 1 end
         local e = t * t * (3 - 2 * t)
         local fromX = BridgeTask.sitFromX or plan.standX
@@ -12895,8 +12957,31 @@ function BridgeTask.kinds.read.update(body)
         pcall(function() bump = tostring(body:getBumpType()) end)
         pcall(function() fin = body:getVariableBoolean("BumpAnimFinished") == true end)
         if bump == "SitChairDown" then BridgeTask.readAnimSeen = true end
+        if not BridgeTask.readAnimSeen and bump ~= "SitChairDown" then
+            local asn = ""
+            pcall(function() asn = tostring(body:getActionStateName()) end)
+            if asn == "idle" then
+                BridgeTask.readRearmAt = (BridgeTask.readRearmAt or 0)
+                if BridgeTask.readRearmAt < Bridge.time then
+                    BridgeTask.readRearmAt = Bridge.time + 0.25 * K.SECOND
+                    pcall(function() body:setVariable("BumpAnimFinished", false) end)
+                    pcall(function() body:setBumpType("") end)
+                    pcall(function() body:setBumpType("SitChairDown") end)
+                    U.log("read: down clip lost in idle, re-issued")
+                end
+            end
+        end
         local clipDone = BridgeTask.readAnimSeen and (fin or bump ~= "SitChairDown")
-        if (clipDone and t >= 1) or (Bridge.time - (BridgeTask.since or Bridge.time)) > BridgeTask.SIT_ANIM_MAX then
+        local timedOut = (Bridge.time - (BridgeTask.since or Bridge.time)) * U.ffMult() > BridgeTask.SIT_ANIM_MAX
+        if timedOut and not BridgeTask.readAnimSeen then
+            U.log("read: down clip never played, aborting")
+            sitClear(body, plan)
+            BridgeTask.readChairPlan = nil
+            Bridge.pose = nil
+            pcall(function() BridgeMove.sendSit(nil) end)
+            return BridgeTask.finish()
+        end
+        if (clipDone and t >= 1) or timedOut then
             pcall(function()
                 body:setX(plan.seatX) body:setY(plan.seatY)
                 body:setLastX(plan.seatX) body:setLastY(plan.seatY)
@@ -13233,9 +13318,10 @@ function BridgeTask.kinds.roam.update(body)
         local opts = BridgeTask.dwellOpts or BridgeTask.roamOpts
         local ticks = BridgeTask.ROAM_DWELL_TICKS
         if opts ~= nil and tonumber(opts.dwellTicks) ~= nil then ticks = tonumber(opts.dwellTicks) end
-        if (Bridge.time - (BridgeTask.dwellSince or Bridge.time)) >= ticks then
+        local held = (Bridge.time - (BridgeTask.dwellSince or Bridge.time)) * U.ffMult()
+        if held >= ticks then
             U.log(string.format("roam dwell end held=%.1f ticks=%d queue=%d",
-                Bridge.time - (BridgeTask.dwellSince or Bridge.time), ticks, #BridgeTask.queue))
+                held, ticks, #BridgeTask.queue))
             BridgeTask.phase = "walk"
             BridgeTask.dwellSince = nil
             BridgeTask.dwellOpts = nil
@@ -13563,7 +13649,7 @@ function BridgeTask.kinds.lay.update(body)
 
     if phase == "up" then
         local dur = 0.6 * K.SECOND
-        local t = (Bridge.time - (BridgeTask.since or Bridge.time)) / dur
+        local t = (Bridge.time - (BridgeTask.since or Bridge.time)) * U.ffMult() / dur
         if t > 1 then t = 1 end
         local e = t * t * (3 - 2 * t)
         local lx = plan.lieX or plan.seatX
@@ -14756,6 +14842,25 @@ function BridgeTask.kinds.bath.update(body)
         if t == nil then return BridgeTask.finish() end
         BridgeTask.bathTubSq = { x = t.x, y = t.y, z = t.z }
         BridgeTask.bathWaterSq = BridgeTask.bathWaterSq or BridgeTask.bathTubSq
+        if BridgeTask.bathStandX == nil then
+            local stand = nil
+            pcall(function()
+                local tsq = getCell():getGridSquare(math.floor(t.x), math.floor(t.y), math.floor(t.z))
+                if tsq ~= nil and BridgeDoors ~= nil and type(BridgeDoors.standNear) == "function" then
+                    stand = BridgeDoors.standNear(tsq, body)
+                end
+            end)
+            if stand ~= nil then
+                BridgeTask.bathStandX = stand:getX()
+                BridgeTask.bathStandY = stand:getY()
+                BridgeTask.bathStandZ = stand:getZ()
+                U.log(string.format("bath: stand square %s,%s for tub %s,%s",
+                    tostring(BridgeTask.bathStandX), tostring(BridgeTask.bathStandY),
+                    tostring(t.x), tostring(t.y)))
+            else
+                U.log("bath: no stand square beside the tub")
+            end
+        end
         if BridgeTask.bathFaucet == nil then return BridgeTask.finish() end
         if not BridgeBath.bathUsable(BridgeTask.bathFaucet) then
             Bridge.speak("NoWater")
@@ -14788,17 +14893,21 @@ function BridgeTask.kinds.bath.update(body)
     if phase == "approach" then
         local t = BridgeTask.bathTubSq
         if t == nil then return BridgeTask.finish() end
-        local res = BridgeTask.walkTo(body, t, BridgeTask.STOP_DIST, false, true)
+        local walkTo = t
+        if BridgeTask.bathStandX ~= nil then
+            walkTo = { x = BridgeTask.bathStandX, y = BridgeTask.bathStandY, z = BridgeTask.bathStandZ }
+        end
+        local res = BridgeTask.walkTo(body, walkTo, BridgeTask.STOP_DIST, false, true)
         local onTile, beside, clear = false, false, false
         pcall(function()
-            onTile = math.floor(body:getX()) == t.x and math.floor(body:getY()) == t.y
-            local dx, dy = body:getX() - (t.x + 0.5), body:getY() - (t.y + 0.5)
+            onTile = math.floor(body:getX()) == walkTo.x and math.floor(body:getY()) == walkTo.y
+            local dx, dy = body:getX() - (walkTo.x + 0.5), body:getY() - (walkTo.y + 0.5)
             beside = (dx * dx + dy * dy) <= (APPROACH_LEEWAY * APPROACH_LEEWAY)
-            local sq = getCell():getGridSquare(t.x, t.y, t.z)
+            local sq = getCell():getGridSquare(walkTo.x, walkTo.y, walkTo.z)
             clear = BridgeTask.adjacentClear(body, sq) == true
         end)
         local stalled = (Bridge.time - (BridgeTask.bathSince or Bridge.time)) > (45 * K.SECOND)
-        if res == "arrived" and clear then
+        if (res == "arrived" or beside) and clear then
             pcall(function() BridgeMove.stopPath(body) end)
             Bridge.target = nil
             BridgeTask.bathPhase = "fill"

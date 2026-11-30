@@ -13,8 +13,30 @@ local TTL_EMPTY_MS = 5 * 60 * 1000
 local TTL_DOOR_EMPTY_MS = 5 * 1000
 local DECISION_GAP = 1 * FLOOR
 local IDLE_GAP = 75 * FLOOR
-local ROAM_DWELL = 25 * FLOOR
-local ROAM_SCENE_DWELL = 5 * FLOOR
+local ROAM_DWELL_MIN = 30 * FLOOR
+local ROAM_DWELL_MAX = 100 * FLOOR
+local ROAM_SCENE_DWELL_MIN = 12 * FLOOR
+local ROAM_SCENE_DWELL_MAX = 20 * FLOOR
+local ROAM_STOPS_MIN = 2
+local ROAM_STOPS_MAX = 4
+
+local function randRange(lo, hi)
+    lo, hi = math.floor(lo), math.floor(hi)
+    if hi <= lo then return lo end
+    return lo + ZombRand(hi - lo + 1)
+end
+
+local function roamDwell()
+    return randRange(ROAM_DWELL_MIN, ROAM_DWELL_MAX)
+end
+
+local function roamSceneDwell()
+    return randRange(ROAM_SCENE_DWELL_MIN, ROAM_SCENE_DWELL_MAX)
+end
+
+local function roamStopCount()
+    return randRange(ROAM_STOPS_MIN, ROAM_STOPS_MAX)
+end
 local SIT_DWELL = 120 * FLOOR
 local RESUME_HOME_DELAY = 7 * FLOOR
 local STUCK = 120 * FLOOR
@@ -79,6 +101,7 @@ local S = {
     scanReady = false,
     seatReady = false,
     seatChunks = {},
+    anchorChunks = {},
     seatCursor = 0,
     seatOrder = nil,
     seatOrderKey = nil,
@@ -119,6 +142,7 @@ function BridgeChores.arm()
     S.scanReady = false
     S.seatReady = false
     S.seatChunks = {}
+    S.anchorChunks = {}
     S.seatCursor = 0
     S.seatOrder = nil
     S.seatOrderKey = nil
@@ -137,13 +161,23 @@ function BridgeChores.disarm()
 end
 
 local MANUAL_STOP_HOURS = 3
-local MANUAL_STOP_TIME = MANUAL_STOP_HOURS * 60 * 60 * FLOOR
 local MANUAL_HOLD_HOURS = 0.75
 local MANUAL_HOLD_TIME = MANUAL_HOLD_HOURS * 60 * 60 * FLOOR
 local ABORT_RETRY_HOURS = 0.25
-local ABORT_RETRY_TIME = ABORT_RETRY_HOURS * 60 * 60 * FLOOR
 local ANCHOR_RETRY_HOURS = 0.25
 local ANCHOR_RETRY_TIME = ANCHOR_RETRY_HOURS * 60 * 60 * FLOOR
+
+local function nowH()
+    local h = nil
+    pcall(function() h = getGameTime():getWorldAgeHours() end)
+    h = tonumber(h)
+    if h == nil then return (Bridge.time or 0) / (3600 * FLOOR) end
+    return h
+end
+
+local function ticksToHours(t)
+    return (tonumber(t) or 0) / (3600 * FLOOR)
+end
 local KIND_ROW = {
     tendCrops = "tend", harvestCrops = "harvest",
     tendAnimals = "animals", animalCare = "animals", petAnimals = "animals",
@@ -157,14 +191,15 @@ function BridgeChores.noteManualStop(kind)
     local id = KIND_ROW[kind]
     if id == nil then return end
     local now = Bridge.time or 0
+    local nowHrs = nowH()
     S.manualHoldUntil = 0
     if id == "deposit" then
-        S.retry[id] = now + MANUAL_STOP_TIME
+        S.retry[id] = nowHrs + MANUAL_STOP_HOURS
         S.cooldown[id] = nil
         if S.running ~= nil and S.running.row == "deposit" then S.running = nil end
         if S.waiting ~= nil and S.waiting.row == "deposit" then S.waiting = nil end
     else
-        S.cooldown[id] = now + MANUAL_STOP_TIME
+        S.cooldown[id] = nowHrs + MANUAL_STOP_HOURS
         S.retry[id] = nil
     end
     S.statusCache[id] = nil
@@ -186,7 +221,7 @@ function BridgeChores.noteAbort(kind)
     if id == nil then return end
     local now = Bridge.time or 0
     S.cooldown[id] = nil
-    S.retry[id] = now + ABORT_RETRY_TIME
+    S.retry[id] = nowH() + ABORT_RETRY_HOURS
     S.statusCache[id] = nil
     S.nextDecisionAt = now + DECISION_GAP
     S.nextIdleAt = now + IDLE_GAP
@@ -344,7 +379,7 @@ local function startFail(id, why)
     if id == nil then return end
     local n = (S.fails[id] or 0) + 1
     S.fails[id] = n
-    S.retry[id] = (Bridge.time or 0) + backoff(n)
+    S.retry[id] = nowH() + ticksToHours(backoff(n))
     S.statusCache[id] = nil
     log("backoff " .. tostring(id) .. " x" .. tostring(n) .. " why=" .. tostring(why))
 end
@@ -455,6 +490,7 @@ local function refreshHomeKey(h)
         S.scanReady = false
         S.seatReady = false
         S.seatChunks = {}
+        S.anchorChunks = {}
         S.seatCursor = 0
         S.seatOrder = nil
         S.seatOrderKey = nil
@@ -621,8 +657,8 @@ local function candidates(body)
             local kind = choreKind(id)
             local sh = S.scan[id]
             if kind ~= nil and (doorRow or corpseRow or (sh ~= nil and sh.ready == true))
-                    and (Bridge.time or 0) >= cooldownUntil(id)
-                    and (Bridge.time or 0) >= retryUntil(id) then
+                    and nowH() >= cooldownUntil(id)
+                    and nowH() >= retryUntil(id) then
                 local list = nil
                 if doorRow or corpseRow then
                     if sh ~= nil and sh.ready == true and type(sh.list) == "table" then
@@ -734,7 +770,7 @@ local function returnToAnchor(body)
     if BridgeHome == nil or type(BridgeHome.anchor) ~= "function" then return end
     local now = Bridge.time or 0
     if now < (S.anchorRetryAt or 0) then return end
-    if now < retryUntil("roam") then return end
+    if nowH() < retryUntil("roam") then return end
     local ax, ay, az = BridgeHome.anchor(bodyZ(body))
     if ax == nil then return end
     if BridgeTask ~= nil and BridgeTask.active ~= true then
@@ -808,7 +844,7 @@ local function finishIdleRow(id, ok)
         startOk(id)
         local row = ROWS[id]
         if row ~= nil and row.cooldownH ~= nil then
-            S.cooldown[id] = (Bridge.time or 0) + row.cooldownH * 3600 * FLOOR
+            S.cooldown[id] = nowH() + row.cooldownH
         end
         S.lastRow, S.lastNeed = id, 0
         blacklistFailed()
@@ -833,17 +869,17 @@ local function finishJobRow()
         startOk(r.row)
         local row = ROWS[r.row]
         if row ~= nil and row.cooldownH ~= nil then
-            S.cooldown[r.row] = (Bridge.time or 0) + row.cooldownH * 3600 * FLOOR
+            S.cooldown[r.row] = nowH() + row.cooldownH
         end
         S.lastRow, S.lastNeed = r.row, r.need or 0
     else
         startFail(r.row, "job")
-        if fail == 0 then S.retry[r.row] = (Bridge.time or 0) + START_FAIL end
+        if fail == 0 then S.retry[r.row] = nowH() + ticksToHours(START_FAIL) end
     end
     if r.idle == true then
         S.lastIdle = r.row
         if r.row == "roam" then
-            S.nextIdleAt = (Bridge.time or 0) + ROAM_DWELL
+            S.nextIdleAt = (Bridge.time or 0) + roamDwell()
         else
             S.nextIdleAt = (Bridge.time or 0) + IDLE_GAP
         end
@@ -957,7 +993,7 @@ local function scanIsComplete()
         local id = SCAN_ROWS[i]
         local kind = choreKind(id)
         if kind ~= nil and collector(kind) ~= nil and on(id)
-                and (Bridge.time or 0) >= cooldownUntil(id) then
+                and nowH() >= cooldownUntil(id) then
             local sh = S.scan[id]
             if sh == nil or sh.ready ~= true then return false end
         end
@@ -982,7 +1018,7 @@ local function scanStep(body)
         local doorsRow = (id == "closeWindows")
         local kind = choreKind(id)
         local collect = collector(kind)
-        if collect ~= nil and on(id) and (Bridge.time or 0) >= cooldownUntil(id) then
+        if collect ~= nil and on(id) and nowH() >= cooldownUntil(id) then
             local sh = ensureScan(id, h)
             local due = nil
             for i = 1, #sh.order do
@@ -1025,36 +1061,85 @@ local function scanStep(body)
     end
 end
 
+local ROAM_ANCHOR_NAMES = {
+    kitchen = { "counter", "stove", "oven", "fridge", "freezer" },
+    shelf = { "shelf", "dresser", "desk", "table" },
+}
+
+local function roamAnchorKind(o)
+    if o == nil then return nil end
+    if instanceof ~= nil and instanceof(o, "IsoWindow") then return "window" end
+    if BridgeDoors ~= nil and type(BridgeDoors.isDoor) == "function" then
+        local door = false
+        pcall(function() door = BridgeDoors.isDoor(o) == true end)
+        if door then return "door" end
+    end
+    local nm = nil
+    pcall(function() nm = o:getName() end)
+    if nm == nil then
+        pcall(function() nm = o:getSprite() and o:getSprite():getName() end)
+    end
+    nm = string.lower(tostring(nm or ""))
+    if nm == "" then return nil end
+    local kinds = { "kitchen", "shelf" }
+    for i = 1, #kinds do
+        local words = ROAM_ANCHOR_NAMES[kinds[i]]
+        for j = 1, #words do
+            if string.find(nm, words[j], 1, true) ~= nil then return kinds[i] end
+        end
+    end
+    return nil
+end
+
 local function collectSeatChunk(ch)
     local cell = nil
     pcall(function() cell = getCell() end)
     if cell == nil or BridgeTask == nil or type(BridgeTask.seatIsSeat) ~= "function" then return end
-    local list = {}
+    local list, anchors = {}, {}
     local squares = nil
     if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.objectChunk) == "function" then
         local rect = { x1 = ch.x1, y1 = ch.y1, x2 = ch.x2, y2 = ch.y2, z = ch.z }
         squares = BridgeWorkSelect.objectChunk(rect, 120000)
     end
     if squares == nil then return end
-    for i = 1, #squares do
-        local rec = squares[i]
-        local sq = rec.sq
-        for j = 1, #rec.objects do
-            local o = rec.objects[j]
-            local isSeat = false
-            pcall(function() isSeat = BridgeTask.seatIsSeat(o) == true end)
-            if isSeat then
-                local room = nil
-                pcall(function()
-                    if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
-                        room = BridgeDoors.enclosureKey(sq)
-                    end
-                end)
-                list[#list + 1] = { obj = o, x = rec.x, y = rec.y, z = ch.z, room = room }
+    local function scan(objs, sq, rec)
+        if type(objs) ~= "table" then return end
+        for j = 1, #objs do
+            local o = objs[j]
+            if o ~= nil then
+                local isSeat = false
+                pcall(function() isSeat = BridgeTask.seatIsSeat(o) == true end)
+                if isSeat then
+                    local room = nil
+                    pcall(function()
+                        if BridgeDoors ~= nil and BridgeDoors.enclosureKey ~= nil then
+                            room = BridgeDoors.enclosureKey(sq)
+                        end
+                    end)
+                    list[#list + 1] = { obj = o, x = rec.x, y = rec.y, z = ch.z, room = room }
+                end
+                local kind = roamAnchorKind(o)
+                if kind ~= nil then
+                    anchors[#anchors + 1] = { obj = o, x = rec.x, y = rec.y, z = ch.z, kind = kind }
+                end
             end
         end
     end
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        scan(rec.objects, sq, rec)
+        scan(rec.special, sq, rec)
+        scan(rec.world, sq, rec)
+        if rec.winNorth ~= nil then
+            anchors[#anchors + 1] = { obj = rec.winNorth, x = rec.x, y = rec.y, z = ch.z, kind = "window" }
+        end
+        if rec.winSouth ~= nil then
+            anchors[#anchors + 1] = { obj = rec.winSouth, x = rec.x, y = rec.y, z = ch.z, kind = "window" }
+        end
+    end
     S.seatChunks[ch.key] = { list = list, at = nowMs() }
+    S.anchorChunks[ch.key] = { list = anchors, at = nowMs() }
     S.seatDirty[ch.key] = nil
 end
 
@@ -1079,6 +1164,7 @@ local function seatScanStep(h)
             S.seatReady = false
             S.seatCursor = 0
             S.seatChunks = {}
+            S.anchorChunks = {}
             S.seatDirty = {}
             S.seatNextRefresh = now + 120000
         else
@@ -1305,67 +1391,31 @@ local function bathTarget(body, h)
     return nil
 end
 
-local ROAM_ANCHOR_NAMES = {
-    kitchen = { "counter", "stove", "oven", "fridge", "freezer" },
-    shelf = { "shelf", "dresser", "desk", "table" },
-}
-
-local function roamAnchorKind(o)
-    if o == nil then return nil end
-    if instanceof ~= nil and instanceof(o, "IsoWindow") then return "window" end
-    if BridgeDoors ~= nil and type(BridgeDoors.isDoor) == "function" then
-        local door = false
-        pcall(function() door = BridgeDoors.isDoor(o) == true end)
-        if door then return "door" end
-    end
-    local nm = nil
-    pcall(function() nm = o:getName() end)
-    if nm == nil then
-        pcall(function() nm = o:getSprite() and o:getSprite():getName() end)
-    end
-    nm = string.lower(tostring(nm or ""))
-    if nm == "" then return nil end
-    local kinds = { "kitchen", "shelf" }
-    for i = 1, #kinds do
-        local words = ROAM_ANCHOR_NAMES[kinds[i]]
-        for j = 1, #words do
-            if string.find(nm, words[j], 1, true) ~= nil then return kinds[i] end
-        end
-    end
-    return nil
-end
-
-local ROAM_ANCHOR_SCAN = 24
-local ROAM_STOPS = 3
-
-local function roamScanRect(h, z)
-    local w = math.min(h.w, ROAM_ANCHOR_SCAN)
-    local hh = math.min(h.h, ROAM_ANCHOR_SCAN)
-    local x1 = h.x + math.floor((h.w - w) / 2)
-    local y1 = h.y + math.floor((h.h - hh) / 2)
-    return { x1 = x1, y1 = y1, x2 = x1 + w - 1, y2 = y1 + hh - 1, z = z }
-end
-
 local function roamAnchors(h, body)
     local out = {}
     if h == nil or body == nil then return out end
     local z = bodyZ(body)
     if not floorReachable(h, z, z) then return out end
-    if BridgeWorkSelect == nil or type(BridgeWorkSelect.objectChunk) ~= "function" then return out end
     if BridgeDoors == nil or type(BridgeDoors.standNear) ~= "function" then return out end
-    local chunk = nil
-    pcall(function() chunk = BridgeWorkSelect.objectChunk(roamScanRect(h, z), 30000) end)
-    if type(chunk) ~= "table" then return out end
+    local plan = chunkPlan(h)
+    local order = {}
+    for key in pairs(plan) do order[#order + 1] = key end
+    table.sort(order)
     local now = Bridge.time or 0
     local seen = {}
     local standCache = {}
     local function add(rec, o)
-        local kind = roamAnchorKind(o)
+        local kind = rec.kind
+        if kind == nil then kind = roamAnchorKind(o) end
         if kind == nil then return end
         local sqKey = rec.x .. ":" .. rec.y .. ":" .. rec.z
         local stand = standCache[sqKey]
         if stand == nil then
-            pcall(function() stand = BridgeDoors.standNear(rec.sq, body) end)
+            local sq = nil
+            pcall(function() sq = getCell():getGridSquare(rec.x, rec.y, rec.z) end)
+            if sq ~= nil then
+                pcall(function() stand = BridgeDoors.standNear(sq, body) end)
+            end
             standCache[sqKey] = stand or false
         end
         if stand == nil or stand == false then return end
@@ -1386,15 +1436,13 @@ local function roamAnchors(h, body)
         seen[key] = true
         out[#out + 1] = { x = sx, y = sy, z = sz, faceX = rec.x + 0.5, faceY = rec.y + 0.5, anchor = kind }
     end
-    for i = 1, #chunk do
-        local rec = chunk[i]
-        if type(rec) == "table" and rec.sq ~= nil then
-            local objs = rec.objects
-            if type(objs) == "table" then
-                for j = 1, #objs do add(rec, objs[j]) end
+    for i = 1, #order do
+        local ch = plan[order[i]]
+        if ch ~= nil and floorReachable(h, z, ch.z) then
+            local hit = S.anchorChunks[ch.key]
+            if hit ~= nil and type(hit.list) == "table" then
+                for j = 1, #hit.list do add(hit.list[j], hit.list[j].obj) end
             end
-            if rec.winNorth ~= nil then add(rec, rec.winNorth) end
-            if rec.winSouth ~= nil then add(rec, rec.winSouth) end
         end
     end
     return out
@@ -1402,6 +1450,13 @@ end
 
 local function roamStops(body, h)
     local out = {}
+    if not S.seatReady then
+        local guard = 0
+        while not S.seatReady and guard < 256 do
+            seatScanStep(h)
+            guard = guard + 1
+        end
+    end
     local anchors = roamAnchors(h, body)
     if #anchors == 0 then return out end
     local byKind = {}
@@ -1420,7 +1475,7 @@ local function roamStops(body, h)
         local j = 1 + ZombRand(i)
         kinds[i], kinds[j] = kinds[j], kinds[i]
     end
-    local want = math.min(ROAM_STOPS, #anchors)
+    local want = math.min(roamStopCount(), #anchors)
     for i = 1, #kinds do
         if #out >= want then break end
         local bucket = byKind[kinds[i]]
@@ -1541,8 +1596,8 @@ local function startDeposit(body, h, now, force)
     if marks <= 0 then return false, "no marks" end
     local full = depositFull(body)
     if force ~= true then
-        if not full and now < cooldownUntil("deposit") then return false, "cooldown" end
-        if now < retryUntil("deposit") then return false, "backoff" end
+        if not full and nowH() < cooldownUntil("deposit") then return false, "cooldown" end
+        if nowH() < retryUntil("deposit") then return false, "backoff" end
     end
     local n = 0
     pcall(function() n = #BridgeDeposit.storableItems(body) end)
@@ -1926,7 +1981,7 @@ local function startIdle(id, body, h, now, force)
             local s = spots[i]
             targets[i] = { x = s.x, y = s.y, z = s.z }
             if s.anchor ~= nil then
-                targets[i].roam = { dwell = true, dwellTicks = ROAM_SCENE_DWELL,
+                targets[i].roam = { dwell = true, dwellTicks = roamSceneDwell(),
                     faceX = s.faceX, faceY = s.faceY }
                 targets[i].say = "ChoreStartRoam" .. string.upper(string.sub(s.anchor, 1, 1))
                     .. string.sub(s.anchor, 2)
@@ -1946,6 +2001,9 @@ local function startIdle(id, body, h, now, force)
             res = BridgeTask.start("roam", targets, nil, opts)
         end)
         if res == "started" then
+            if force == true then
+                pcall(function() Bridge.speakJob(BridgeTask.choreStartKey()) end)
+            end
             S.running = { row = "roam", kind = "roam", idle = true, startedAt = now,
                 manual = force == true,
                 done0 = BridgeTask.doneCount or 0, need = 1, changedAt = now, sig = nil,
@@ -2072,7 +2130,7 @@ local function idleTargets(body, h)
     local cands = {}
     for i = 1, #IDLE_ORDER do
         local id = IDLE_ORDER[i]
-        if on(id) and now >= cooldownUntil(id) and now >= retryUntil(id) and idleAvailable(id, body, h) then
+        if on(id) and nowH() >= cooldownUntil(id) and nowH() >= retryUntil(id) and idleAvailable(id, body, h) then
             cands[#cands + 1] = id
         end
     end
@@ -2491,10 +2549,16 @@ local function computeStatus(id, out)
         pcall(function() sq = getCell():getGridSquare(spot.x, spot.y, spot.z) end)
         if sq == nil then return no(tr("ChoreNoPile")) end
     end
-    if S.running ~= nil and S.running.row == id then return no(tr("ChoreRunning")) end
     local now = Bridge.time or 0
-    if now < cooldownUntil(id) then
-        return no(tr("ChoreCooldown", string.format("%.1f", (cooldownUntil(id) - now) / (3600 * FLOOR))))
+    local nowHrs = nowH()
+    if id == "roam" then
+        local roaming = (S.running ~= nil and S.running.row == "roam")
+            or (S.lastIdle == "roam" and now < (S.nextIdleAt or 0))
+        if roaming then return no(tr("ChoreRoaming")) end
+    end
+    if S.running ~= nil and S.running.row == id then return no(tr("ChoreRunning")) end
+    if nowHrs < cooldownUntil(id) then
+        return no(tr("ChoreCooldown", string.format("%.1f", cooldownUntil(id) - nowHrs)))
     end
     if id == "deposit" then
         local marks = 0
@@ -2508,8 +2572,8 @@ local function computeStatus(id, out)
             if body ~= nil then pcall(function() n = #BridgeDeposit.storableItems(body) end) end
         end
         if n <= 0 then return no(tr("ChoreNone")) end
-        if now < retryUntil(id) then
-            return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
+        if nowHrs < retryUntil(id) then
+            return no(tr("ChoreCooldown", string.format("%.1f", retryUntil(id) - nowHrs)))
         end
         return yes(tr("ChoreReady", n))
     end
@@ -2567,8 +2631,8 @@ local function computeStatus(id, out)
                 return no(tr("ChoreNoSmoke"))
             end
         end
-        if now < retryUntil(id) then
-            return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
+        if nowHrs < retryUntil(id) then
+            return no(tr("ChoreCooldown", string.format("%.1f", retryUntil(id) - nowHrs)))
         end
         return yes(tr("ChoreIdleReady"))
     end
@@ -2609,8 +2673,8 @@ local function computeStatus(id, out)
         pcall(function() missing = BridgeFetch.jobMissing(kind, list) end)
         if type(missing) == "table" and #missing > 0 then return no(supplyStatus(missing)) end
     end
-    if now < retryUntil(id) then
-        return no(tr("ChoreCooldown", string.format("%.1f", (retryUntil(id) - now) / (3600 * FLOOR))))
+    if nowHrs < retryUntil(id) then
+        return no(tr("ChoreCooldown", string.format("%.1f", retryUntil(id) - nowHrs)))
     end
     return yes(tr("ChoreReady", #list))
 end
@@ -2640,11 +2704,11 @@ function BridgeChores.runnable(id)
 end
 
 function BridgeChores.cooldownLeft(id)
-    local now = Bridge.time or 0
+    local now = nowH()
     local cd = math.max(0, cooldownUntil(id) - now)
     local rt = math.max(0, retryUntil(id) - now)
     if rt > cd then cd = rt end
-    local hours = cd / (3600 * FLOOR)
+    local hours = cd
     if id == "shower" or id == "bath" then
         local shared = 0
         pcall(function() shared = sharedBathCooldownLeft() end)
@@ -2691,9 +2755,9 @@ end
 function BridgeChores.debugLine(id)
     local row = ROWS[id]
     if row == nil then return tostring(id) .. " unknown" end
-    local now = Bridge.time or 0
-    local cd = math.max(0, cooldownUntil(id) - now) / (3600 * FLOOR)
-    local rt = math.max(0, retryUntil(id) - now) / (3600 * FLOOR)
+    local now = nowH()
+    local cd = math.max(0, cooldownUntil(id) - now)
+    local rt = math.max(0, retryUntil(id) - now)
     local sh = S.scan[id]
     local ready, raw, filtered = "none", 0, 0
     if sh ~= nil then

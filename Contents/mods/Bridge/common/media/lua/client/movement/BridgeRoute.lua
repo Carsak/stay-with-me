@@ -385,6 +385,16 @@ function BridgeRoute.reset()
     BridgeMove.openingBlocked = nil
     BridgeMove.outsideSkirt = nil
     BridgeMove.outsideSkirtUntil = 0
+    if Bridge ~= nil and Bridge.body ~= nil then
+        pcall(function() BridgeMove.stopPath(Bridge.body) end)
+    else
+        BridgeMove.goal = nil
+        BridgeMove.pathResult = "none"
+        BridgeMove.pathing = false
+        BridgeMove.wasWalking = false
+    end
+    BridgeMove.lastFailed = nil
+    BridgeMove.lastFailedAt = nil
     if BridgeTask ~= nil then
         BridgeTask.spot = nil
         BridgeTask.since = nil
@@ -1600,10 +1610,14 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                         far = { x = plan.far:getX(), y = plan.far:getY() },
                         room = bRoom, nextRoom = plan.nextRoom }, "BridgeRoute.openingWay")
                 end
-                if dist2d(body:getX(), body:getY(), nx, ny) <= 0.9 then
-                    BridgeMove.openingWay.arrived = true
-                    BridgeMove.openingWay.arrivedAt = Bridge.time
-                    return plan.far:getX() + 0.5, plan.far:getY() + 0.5, plan.far:getZ()
+                local onNear = bsq:getX() == plan.near:getX() and bsq:getY() == plan.near:getY()
+                if onNear and dist2d(body:getX(), body:getY(), nx, ny) <= 0.9 then
+                    local ready = doorReadyToCross(BridgeMove.openingWay)
+                    if ready == true then
+                        BridgeMove.openingWay.arrived = true
+                        BridgeMove.openingWay.arrivedAt = Bridge.time
+                        return plan.far:getX() + 0.5, plan.far:getY() + 0.5, plan.far:getZ()
+                    end
                 end
                 return nx, ny, bz
             end
@@ -3153,6 +3167,41 @@ function BridgeRoute.jobPolicy(body, spec)
 
     local pathStatus = BridgeRoute.notePathFail(state, { limit = BridgeTask.PATH_FAIL_LIMIT })
     if pathStatus == "failed" then
+        if state.detour ~= nil then
+            state.detour = nil
+            state.pathFails = 0
+            state.pathFailTick = nil
+            Bridge.target = nil
+            if BridgeMove ~= nil then
+                BridgeMove.lastFailed = nil
+                BridgeMove.lastFailedAt = nil
+                pcall(function() BridgeMove.stopPath(body) end)
+            end
+            BridgeRoute.syncCompat()
+            return "walking", nil
+        end
+        if sameFloor and not onTarget and state.spot ~= nil then
+            local key = state.spot.x .. "," .. state.spot.y
+            BridgeTask.badSpots = BridgeTask.badSpots or {}
+            BridgeTask.badSpots[key] = true
+            state.spot = nil
+            state.stand = nil
+            state.bestD = nil
+            state.still = 0
+            state.checkX, state.checkY = nil, nil
+            state.pathFails = 0
+            state.pathFailTick = nil
+            Bridge.target = nil
+            if BridgeMove ~= nil then
+                BridgeMove.lastFailed = nil
+                BridgeMove.lastFailedAt = nil
+                BridgeMove.gapWay = nil
+                pcall(function() BridgeMove.stopPath(body) end)
+            end
+            BridgeTask.info = "path failed, trying another spot"
+            BridgeRoute.syncCompat()
+            return "walking", nil
+        end
         BridgeTask.info = "no path to target"
         local why = BridgeRoute.blockedReason(target)
         BridgeTask.routeAbort("pathFail", why, body, target)
@@ -3264,8 +3313,9 @@ function BridgeRoute.jobPath(body, spec)
         gx, gy, gz = t.x, t.y, t.z
         d = dist2d(body:getX(), body:getY(), t.x, t.y)
     end
+    local detourLive = false
     if gx ~= nil then
-        local detourLive = state.detour ~= nil and Bridge.time <= (state.detour.expires or 0)
+        detourLive = state.detour ~= nil and Bridge.time <= (state.detour.expires or 0)
         if detourLive then
             gx, gy, gz = state.detour.x, state.detour.y, state.detour.z or gz
             BridgeRoute.logSrc("detour", { x = gx, y = gy, z = gz })
@@ -3315,10 +3365,13 @@ function BridgeRoute.jobPath(body, spec)
         end
     end
 
-    local arrived = d <= 0.8
-    local tgt = Bridge.target
-    if tgt ~= nil and tgt.cellX ~= nil then
-        arrived = d <= 0.7 and math.floor(body:getX()) == tgt.cellX and math.floor(body:getY()) == tgt.cellY
+    local arrived = false
+    if BridgeRoute.srcTag == "direct" then
+        arrived = d <= 0.8
+        local tgt = Bridge.target
+        if tgt ~= nil and tgt.cellX ~= nil then
+            arrived = d <= 0.7 and math.floor(body:getX()) == tgt.cellX and math.floor(body:getY()) == tgt.cellY
+        end
     end
     if detourLive then arrived = false end
     if arrived and math.abs(gz - body:getZ()) < 0.3 then
@@ -3460,15 +3513,18 @@ function BridgeRoute.jobPath(body, spec)
     local needPath = needIdle or stalled or needReplan
     BridgeRoute.pathNeedWhy = stalled and "stalled" or (needIdle and "notPathing" or (needReplan and "replan" or nil))
     if needPath then startPath() end
-    local res = pf:update()
+    local res = nil
+    if BridgeMove.pathing then res = pf:update() end
     BridgeMove.kickStep(body, pf)
-    BridgeMove.pathResult = tostring(res)
-    if res == BehaviorResult.Succeeded or res == BehaviorResult.Failed then
-        BridgeMove.pathing = false
-        if res == BehaviorResult.Failed then BridgeMove.lastFailed = Bridge.tick BridgeMove.lastFailedAt = Bridge.time end
-        pathEv("result")
-    elseif (Bridge.tick or 0) % 30 == 0 then
-        pathEv("tick")
+    if res ~= nil then
+        BridgeMove.pathResult = tostring(res)
+        if res == BehaviorResult.Succeeded or res == BehaviorResult.Failed then
+            BridgeMove.pathing = false
+            if res == BehaviorResult.Failed then BridgeMove.lastFailed = Bridge.tick BridgeMove.lastFailedAt = Bridge.time end
+            pathEv("result")
+        elseif (Bridge.tick or 0) % 30 == 0 then
+            pathEv("tick")
+        end
     end
     BridgeMove.wasWalking = BridgeMove.pathing
     trackStep(body)

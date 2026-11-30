@@ -3015,6 +3015,31 @@ function Bridge.speak(key, a, b)
 end
 
 
+function Bridge.speakJob(key, a, b)
+    if Bridge ~= nil and type(Bridge.speechAllowed) == "function"
+        and not Bridge.speechAllowed(key, "ambient") then return false end
+    local red = BridgeData ~= nil and type(BridgeData.owner) == "function" and BridgeData.owner() or nil
+    local body = Bridge ~= nil and Bridge.body or nil
+    if red ~= nil and body ~= nil then
+        local dx, dy = red:getX() - body:getX(), red:getY() - body:getY()
+        if dx * dx + dy * dy > 144 or math.abs(red:getZ() - body:getZ()) >= 1 then
+            return false
+        end
+    end
+    local T = BridgeTask
+    if T ~= nil then
+        local stamp = T.jobId or 0
+        if T.jobSayStamp ~= stamp then
+            T.jobSayStamp = stamp
+            T.jobSay = 0
+        end
+        if (T.jobSay or 0) >= (T.JOB_SAY_MAX or 2) then return false end
+        T.jobSay = (T.jobSay or 0) + 1
+    end
+    return Bridge.speak(key, a, b)
+end
+
+
 
 
 
@@ -3803,7 +3828,6 @@ function Bridge.speakText(text)
     Bridge.lastSpokeText = tostring(text)
     Bridge.lastSpokeWhere = "none"
     Bridge.lastSpokeShown = false
-    if type(Bridge.markSpeech) == "function" then Bridge.markSpeech() end
 
     local inCar = BridgeCar ~= nil and BridgeCar.withRed(BridgeData.owner())
         and (not Bridge.alive() or BridgeCar.holdHidden())
@@ -3813,6 +3837,8 @@ function Bridge.speakText(text)
         log("speech held during spawn grace (" .. tostring(math.ceil((Bridge.speakGraceUntil or 0) - Bridge.time)) .. "t): " .. tostring(text))
         return text
     end
+
+    if type(Bridge.markSpeech) == "function" then Bridge.markSpeech() end
 
     Bridge.lastSpokeAt = Bridge.time
 
@@ -5846,7 +5872,8 @@ local function updateZombieBody(body)
                     if ph == "down" or ph == "up" or ph == "sit" or ph == "lie" then posed = true end
                 end
                 if BridgeTask.active == true and BridgeTask.kind == "read"
-                        and BridgeTask.readPosture == "chair" then posed = true end
+                        and BridgeTask.readPosture == "chair"
+                        and (BridgeTask.readPhase == "down" or BridgeTask.readPhase == "read") then posed = true end
             end
             if posed then
                 local where = "while seated"

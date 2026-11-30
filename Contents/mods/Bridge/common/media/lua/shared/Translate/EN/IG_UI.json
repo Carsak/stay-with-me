@@ -2114,6 +2114,7 @@
     "IGUI_NotAlone_ChoreNoStairs": "Can't reach that floor",
     "IGUI_NotAlone_ChoreUnreachable": "Unreachable %1m",
     "IGUI_NotAlone_ChoreRunning": "Running",
+  "IGUI_NotAlone_ChoreRoaming": "Roaming",
     "IGUI_NotAlone_ChoreEnabled": "On",
     "IGUI_NotAlone_ChoreIdleReady": "Ready",
     "IGUI_NotAlone_ChoreCleanSelf": "Clean",

@@ -1934,6 +1934,15 @@ function BridgeMove.sitFlagTick(body)
                 pcall(function() body:setBumpType("SitChair") end)
             end
         end
+        local seatedNow = BridgeTask ~= nil and BridgeTask.isSeated ~= nil and BridgeTask.isSeated(body)
+        if not seatedNow then
+            local asn = ""
+            pcall(function() asn = tostring(body:getActionStateName()) end)
+            if asn ~= "bumped" then
+                BridgeMove.sitFlagOff(body)
+                return
+            end
+        end
         local on = false
         pcall(function() on = body:isReanimatedForGrappleOnly() == true end)
         if not on then
@@ -3823,15 +3832,6 @@ function BridgeMove.closeBehind(body)
                     if wait ~= nil then
                         if wait ~= rec.wait then
                             log("door close waits: " .. wait)
-                            if wait == "player behind" or wait == "player at door" then
-                                local allowed = true
-                                if Bridge ~= nil and type(Bridge.speechAllowed) == "function" then
-                                    pcall(function() allowed = Bridge.speechAllowed("DoorWaitPlayer", "ambient") == true end)
-                                end
-                                if allowed then
-                                    pcall(function() if Bridge ~= nil and type(Bridge.speak) == "function" then Bridge.speak("DoorWaitPlayer") end end)
-                                end
-                            end
                         end
                         rec.wait = wait
                     else
@@ -3875,15 +3875,6 @@ function BridgeMove.closeNow(body, rec, passed)
         if wait ~= nil then
             if wait ~= rec.wait then
                 log("door close waits: " .. wait)
-                if wait == "player behind" or wait == "player at door" then
-                    local allowed = true
-                    if Bridge ~= nil and type(Bridge.speechAllowed) == "function" then
-                        pcall(function() allowed = Bridge.speechAllowed("DoorWaitPlayer", "ambient") == true end)
-                    end
-                    if allowed then
-                        pcall(function() if Bridge ~= nil and type(Bridge.speak) == "function" then Bridge.speak("DoorWaitPlayer") end end)
-                    end
-                end
             end
             rec.wait = wait
             return wait
