@@ -15,6 +15,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "Sin cepillo de dientes",
     "IGUI_NotAlone_ChoreNoSink": "Sin lavabo",
     "IGUI_NotAlone_ChoreNoSmoke": "Sin cigarrillos",
+    "IGUI_NotAlone_ChoreNoLighter": "Sin mechero",
     "IGUI_NotAlone_ChoreNoStairs": "Piso inaccesible",
     "IGUI_NotAlone_ChoreUnreachable": "Inaccesible: %1 min",
     "IGUI_NotAlone_ChoreRunning": "En curso",

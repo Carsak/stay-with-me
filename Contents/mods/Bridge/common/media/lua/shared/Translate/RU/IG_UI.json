@@ -13,6 +13,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "Нет зубной щётки",
     "IGUI_NotAlone_ChoreNoSink": "Нет раковины",
     "IGUI_NotAlone_ChoreNoSmoke": "Нет сигарет",
+    "IGUI_NotAlone_ChoreNoLighter": "Нет зажигалки",
     "IGUI_NotAlone_ChoreNoStairs": "Не попасть на этот этаж",
     "IGUI_NotAlone_ChoreUnreachable": "Не добраться, %1 мин",
     "IGUI_NotAlone_ChoreRunning": "Идёт",

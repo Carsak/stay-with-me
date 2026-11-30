@@ -2111,6 +2111,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "No toothbrush",
     "IGUI_NotAlone_ChoreNoSink": "No sink",
     "IGUI_NotAlone_ChoreNoSmoke": "No cigarettes",
+    "IGUI_NotAlone_ChoreNoLighter": "No lighter",
     "IGUI_NotAlone_ChoreNoStairs": "Can't reach that floor",
     "IGUI_NotAlone_ChoreUnreachable": "Unreachable %1m",
     "IGUI_NotAlone_ChoreRunning": "Running",

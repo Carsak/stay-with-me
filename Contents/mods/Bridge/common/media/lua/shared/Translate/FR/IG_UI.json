@@ -15,6 +15,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "Pas de brosse à dents",
     "IGUI_NotAlone_ChoreNoSink": "Pas de lavabo",
     "IGUI_NotAlone_ChoreNoSmoke": "Pas de cigarettes",
+    "IGUI_NotAlone_ChoreNoLighter": "Pas de briquet",
     "IGUI_NotAlone_ChoreNoStairs": "Étage inaccessible",
     "IGUI_NotAlone_ChoreUnreachable": "Inaccessible : %1 min",
     "IGUI_NotAlone_ChoreRunning": "En cours",

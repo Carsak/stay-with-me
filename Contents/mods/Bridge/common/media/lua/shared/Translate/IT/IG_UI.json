@@ -15,6 +15,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "Nessuno spazzolino",
     "IGUI_NotAlone_ChoreNoSink": "Nessun lavandino",
     "IGUI_NotAlone_ChoreNoSmoke": "Niente sigarette",
+    "IGUI_NotAlone_ChoreNoLighter": "Niente accendino",
     "IGUI_NotAlone_ChoreNoStairs": "Piano irraggiungibile",
     "IGUI_NotAlone_ChoreUnreachable": "Irraggiungibile: %1 min",
     "IGUI_NotAlone_ChoreRunning": "In corso",

@@ -7178,6 +7178,7 @@ CFG.SAFE_COMMANDS = { say = true, voice = true, quiet = true, come = true, follo
     friendselftest = true, knoxselftest = true, knoxsurvivorsselftest = true, livingworldselftest = true, theodoreselftest = true, thecompat = true, light = true, sight = true,
     exercise = true, endurance = true, exhaustion = true, skills = true, task = true, shower = true, bath = true, sound = true, meet = true,
     perf = true, gunstate = true, loscombatselftest = true, mourn = true, diag = true, events = true, logdump = true, farmdebug = true,
+    homecache = true,
     look = true, take = true, sizeselftest = true, chores = true, choresselftest = true,
     questsurvivorsselftest = true, questsurvivors = true, corpsespot = true, read = true, readselftest = true, eatreset = true,
     job = true, target = true, ["assert"] = true, scenario = true, wait = true, verbose = true, help = true, waitfor = true, shot = true, profile = true, give = true, wear = true }
@@ -8263,6 +8264,15 @@ function Bridge.run(line)
         if sub == "reset" then return BridgeZScan.reset() end
         if sub == "selftest" then return BridgeZScan.selftest() end
         return "zscan status|tags|why|near|trace|debug|on|off|reset|selftest"
+    end
+
+    if cmd == "homecache" then
+        if BridgeHomeCache == nil then return "homecache not loaded" end
+        local sub = parts[3]
+        if sub == nil or sub == "status" then return BridgeHomeCache.statusText() end
+        if sub == "reset" then return BridgeHomeCache.reset() end
+        if sub == "selftest" then return BridgeHomeCache.selftest() end
+        return "homecache status|reset|selftest"
     end
 
     if cmd == "light" then

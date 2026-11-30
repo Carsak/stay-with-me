@@ -2628,7 +2628,7 @@ local function computeStatus(id, out)
             end
             if select(1, BridgeTask.smokeFireSource(body)) == nil
                     and not fetchHas("lighter") then
-                return no(tr("ChoreNoSmoke"))
+                return no(tr("ChoreNoLighter"))
             end
         end
         if nowHrs < retryUntil(id) then

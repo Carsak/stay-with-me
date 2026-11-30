@@ -11,6 +11,10 @@ BridgeFetch.ammoCache = BridgeFetch.ammoCache or {}
 
 local function log(text) if BridgeLog ~= nil and BridgeLog.on() then print("[BridgeFetch] " .. tostring(text)) end end
 
+local function noteMove()
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
+end
+
 local function itemType(it)
     local t = nil
     pcall(function() t = it:getType() end)
@@ -367,97 +371,9 @@ function BridgeFetch.availableAmmo()
 end
 
 
-local function bodyFloor()
-    local bz = nil
-    pcall(function()
-        local b = Bridge ~= nil and Bridge.body or nil
-        if b ~= nil then bz = math.floor(b:getZ()) end
-    end)
-    return bz
-end
-
-
-local function floorList(h)
-    local list = {}
-    if h == nil then return list end
-    local floors = nil
-    if BridgeHome ~= nil and type(BridgeHome.includedFloors) == "function" then
-        local ok, res = pcall(BridgeHome.includedFloors, h, allFloorsOn())
-        if ok and type(res) == "table" then floors = res end
-    end
-    if floors == nil or #floors == 0 then floors = { h.z } end
-    local base = bodyFloor() or h.z
-    for index = 1, #floors do list[#list + 1] = floors[index] end
-    table.sort(list, function(a, c)
-        local da, dc = math.abs(a - base), math.abs(c - base)
-        if da == dc then return a > c end
-        return da < dc
-    end)
-    return list
-end
-
-
-local function buildingOk(h, x, y, z, cache)
-    if h == nil or h.bld == nil then return true end
-    local key = tostring(x) .. ":" .. tostring(y) .. ":" .. tostring(z)
-    local hit = cache[key]
-    if hit ~= nil then return hit end
-    local sq = nil
-    pcall(function()
-        local cell = getCell()
-        if cell ~= nil then sq = cell:getGridSquare(x, y, z) end
-    end)
-    local ok = BridgeData.homeBuildingOk(h, sq)
-    cache[key] = ok
-    return ok
-end
-
-
-local homeMemoAt, homeMemoKey, homeMemoOut = nil, nil, nil
-local HOME_TARGET_TTL = 120
-local HOME_TARGET_CAP = 400
-
 local function homeTargets(perFloorCap, totalCap, force)
-    local h = nil
-    pcall(function() h = BridgeHome ~= nil and BridgeHome.get() or nil end)
-    if h == nil then return nil end
-    local floors = floorList(h)
-    perFloorCap = tonumber(perFloorCap) or HOME_TARGET_CAP
-    totalCap = tonumber(totalCap) or (perFloorCap * math.max(1, #floors))
-    local keyParts = { h.x, h.y, h.w, h.h, perFloorCap, totalCap }
-    for i = 1, #floors do keyParts[#keyParts + 1] = floors[i] end
-    local key = table.concat(keyParts, ":")
-    local now = Bridge.time or 0
-    local ttl = HOME_TARGET_TTL
-    if BridgePerf ~= nil and type(BridgePerf.age) == "function" then ttl = BridgePerf.age("homeTargets", HOME_TARGET_TTL) end
-    if not force and homeMemoKey == key and homeMemoAt ~= nil and now - homeMemoAt < ttl then
-        return homeMemoOut
-    end
-    local out, seen, bldCache = {}, {}, {}
-    for index = 1, #floors do
-        if #out >= totalCap then break end
-        local z = floors[index]
-        local rect = { x1 = h.x, y1 = h.y, x2 = h.x + h.w - 1, y2 = h.y + h.h - 1, z = z }
-        local left = math.min(perFloorCap, totalCap - #out)
-        local targets = nil
-        if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.lootTargets) == "function" then
-            local ok, res = pcall(BridgeWorkSelect.lootTargets, rect, left)
-            if ok then targets = res end
-        end
-        if type(targets) == "table" then
-            for j = 1, #targets do
-                local t = targets[j]
-                if #out >= totalCap then break end
-                if t ~= nil and t.cont ~= nil and not seen[t.cont]
-                        and buildingOk(h, t.x, t.y, t.z, bldCache) then
-                    seen[t.cont] = true
-                    out[#out + 1] = t
-                end
-            end
-        end
-    end
-    homeMemoAt, homeMemoKey, homeMemoOut = now, key, out
-    return out
+    if BridgeHomeCache == nil or type(BridgeHomeCache.targets) ~= "function" then return nil end
+    return BridgeHomeCache.targets(perFloorCap, totalCap, force == true)
 end
 
 
@@ -470,6 +386,9 @@ local seedStockAt, seedStockKey, seedStockOut = nil, nil, nil
 
 function BridgeFetch.invalidateSeedStock()
     seedStockAt, seedStockKey, seedStockOut = nil, nil, nil
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.invalidate) == "function" then
+        BridgeHomeCache.invalidate("seeds")
+    end
 end
 
 
@@ -543,6 +462,33 @@ function BridgeFetch.seedStock(force)
         entry[field] = (entry[field] or 0) + n
     end
 
+    local function scanItem(it, bucket)
+        if it == nil then return end
+        itemsSeen = itemsSeen + 1
+        local full = nil
+        pcall(function() full = it:getFullType() end)
+        if type(full) == "string" then
+            local kind = st.bySeed[full]
+            local packet = st.byPacket[full]
+            if kind ~= nil or packet ~= nil then
+                local n = 1
+                pcall(function() n = it:getCount() or 1 end)
+                n = math.max(1, math.floor(tonumber(n) or 1))
+                if kind ~= nil then
+                    if bucket == "hers" then bump(kind, "loose", n)
+                    elseif bucket == "home" then bump(kind, "homeLoose", n)
+                    else bump(kind, "yours", n) end
+                elseif bucket == "hers" then
+                    bump(packet.kind, "packets", n)
+                elseif bucket == "home" then
+                    bump(packet.kind, "homePackets", n)
+                else
+                    bump(packet.kind, "yours", (BridgeGardening.SEEDS_PER_PACKET or 5) * n)
+                end
+            end
+        end
+    end
+
     local function scanContainer(cont, bucket)
         if cont == nil or itemsSeen >= itemCap then return end
         local list = nil
@@ -553,40 +499,20 @@ function BridgeFetch.seedStock(force)
                 capped = true
                 return
             end
-            local it = list:get(i)
-            if it ~= nil then
-                itemsSeen = itemsSeen + 1
-                local full = nil
-                pcall(function() full = it:getFullType() end)
-                if type(full) == "string" then
-                    local kind = st.bySeed[full]
-                    local packet = st.byPacket[full]
-                    if kind ~= nil or packet ~= nil then
-                        local n = 1
-                        pcall(function() n = it:getCount() or 1 end)
-                        n = math.max(1, math.floor(tonumber(n) or 1))
-                        if kind ~= nil then
-                            if bucket == "hers" then bump(kind, "loose", n)
-                            elseif bucket == "home" then bump(kind, "homeLoose", n)
-                            else bump(kind, "yours", n) end
-                        elseif bucket == "hers" then
-                            bump(packet.kind, "packets", n)
-                        elseif bucket == "home" then
-                            bump(packet.kind, "homePackets", n)
-                        else
-                            bump(packet.kind, "yours", (BridgeGardening.SEEDS_PER_PACKET or 5) * n)
-                        end
-                    end
-                end
-            end
+            scanItem(list:get(i), bucket)
         end
     end
 
     local lists = BridgeGardening.bagLists(b)
     for i = 1, #lists do scanContainer(lists[i], "hers") end
     local cap = BridgeFetch.SEED_SCAN_CONTAINERS or 60
-    local targets = homeTargets(cap, cap)
     local used = 0
+    local targets = homeTargets(cap, cap)
+    local cachedByCont = nil
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.items) == "function" then
+        local _, bc = BridgeHomeCache.items(false, cap, cap)
+        cachedByCont = bc
+    end
     for i = 1, #(targets or {}) do
         if used >= cap then
             capped = true
@@ -595,7 +521,18 @@ function BridgeFetch.seedStock(force)
         local cont = targets[i].cont
         if cont ~= nil then
             used = used + 1
-            scanContainer(cont, "home")
+            local bucket = cachedByCont ~= nil and cachedByCont[cont] or nil
+            if cachedByCont ~= nil then
+                for j = 1, #(bucket or {}) do
+                    if itemsSeen >= itemCap then
+                        capped = true
+                        break
+                    end
+                    scanItem(bucket[j].item, "home")
+                end
+            else
+                scanContainer(cont, "home")
+            end
         end
     end
     local red = nil
@@ -627,6 +564,11 @@ local function moveSeedLocal(body, red, kind, want)
     local cap = BridgeFetch.SEED_SCAN_CONTAINERS or 60
     local targets = homeTargets(cap, cap)
     if targets == nil then return "absent" end
+    local cachedByCont = nil
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.items) == "function" then
+        local _, bc = BridgeHomeCache.items(false, cap, cap)
+        cachedByCont = bc
+    end
     local need = math.floor(tonumber(want) or 0)
     if need < 1 then need = 1 end
     local moved = 0
@@ -634,36 +576,51 @@ local function moveSeedLocal(body, red, kind, want)
         if need <= 0 then break end
         local cont = targets[i].cont
         if cont ~= nil then
-            local list = nil
-            pcall(function() list = cont:getItems() end)
-            if list ~= nil then
-                for j = list:size() - 1, 0, -1 do
-                    if need <= 0 then break end
-                    local it = list:get(j)
-                    local full = nil
-                    pcall(function() full = it ~= nil and it:getFullType() or nil end)
-                    if full ~= nil and rank[full] ~= nil then
-                        local have = BridgeGunRules.itemCount(it)
-                        local use = math.min(have, need)
-                        local dest = nil
-                        pcall(function() dest = BridgeInventory.overflowDest(body, red, it, nil) end)
-                        if dest ~= nil then
-                            local okMove = false
-                            pcall(function()
-                                if use >= have then
-                                    cont:Remove(it)
-                                    dest:AddItem(it)
-                                    okMove = it:getContainer() == dest
-                                elseif BridgeGunRules.setItemCount(it, have - use) then
-                                    local made = nil
-                                    pcall(function() made = dest:AddItems(full, use) end)
-                                    okMove = made ~= nil and made:size() >= use
-                                end
-                            end)
-                            if okMove then
-                                moved = moved + use
-                                need = need - use
+            local pool = {}
+            local bucket = cachedByCont ~= nil and cachedByCont[cont] or nil
+            if bucket ~= nil then
+                for j = #bucket, 1, -1 do
+                    local it = bucket[j].item
+                    local alive = false
+                    pcall(function() alive = it ~= nil and it:getContainer() == cont end)
+                    if alive then pool[#pool + 1] = it end
+                end
+            else
+                local list = nil
+                pcall(function() list = cont:getItems() end)
+                if list ~= nil then
+                    for j = list:size() - 1, 0, -1 do
+                        local it = list:get(j)
+                        if it ~= nil then pool[#pool + 1] = it end
+                    end
+                end
+            end
+            for j = 1, #pool do
+                if need <= 0 then break end
+                local it = pool[j]
+                local full = nil
+                pcall(function() full = it:getFullType() end)
+                if full ~= nil and rank[full] ~= nil then
+                    local have = BridgeGunRules.itemCount(it)
+                    local use = math.min(have, need)
+                    local dest = nil
+                    pcall(function() dest = BridgeInventory.overflowDest(body, red, it, nil) end)
+                    if dest ~= nil then
+                        local okMove = false
+                        pcall(function()
+                            if use >= have then
+                                cont:Remove(it)
+                                dest:AddItem(it)
+                                okMove = it:getContainer() == dest
+                            elseif BridgeGunRules.setItemCount(it, have - use) then
+                                local made = nil
+                                pcall(function() made = dest:AddItems(full, use) end)
+                                okMove = made ~= nil and made:size() >= use
                             end
+                        end)
+                        if okMove then
+                            moved = moved + use
+                            need = need - use
                         end
                     end
                 end
@@ -672,7 +629,9 @@ local function moveSeedLocal(body, red, kind, want)
     end
     if moved <= 0 then return "absent" end
     pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
+    noteMove()
     BridgeFetch.invalidateSeedStock()
+    BridgeHomeCache.invalidate("seedMove")
     log(string.format("home seeds: pulled %d of %s from home", moved, tostring(kind)))
     return "moved"
 end
@@ -702,39 +661,41 @@ function BridgeFetch.findItem(needId, force)
     local need = BridgeFetch.BY_ID[needId]
     local b = Bridge.body
     if need == nil or b == nil then return nil end
-    local targets = homeTargets(nil, nil, force == true)
-    if targets == nil then return nil end
+    if BridgeHomeCache == nil or type(BridgeHomeCache.items) ~= "function" then return nil end
+    local entries = BridgeHomeCache.items(force == true)
+    if entries == nil then return nil end
     local bx, by, bz = nil, nil, nil
     pcall(function() bx, by, bz = b:getX(), b:getY(), math.floor(b:getZ()) end)
-    local best, bestScore = nil, nil
-    for i = 1, #targets do
-        local t = targets[i]
-        local c = t.cont
-        if c ~= nil then
-            local d = 0
-            if bx ~= nil and t.x ~= nil then
-                local dx, dy = bx - t.x, by - t.y
-                d = math.sqrt(dx * dx + dy * dy)
-            end
-            if t.z ~= nil and bz ~= nil then d = d + 20 * math.abs(t.z - bz) end
-            local list = nil
-            pcall(function() list = c:getItems() end)
-            if list ~= nil then
-                for j = 0, list:size() - 1 do
-                    local it = list:get(j)
-                    if it ~= nil then
-                        local m = nil
-                        pcall(function() m = need.matches(it) end)
-                        if m and m ~= 0 then
-                            local score = need.fluid and m or -d
-                            if bestScore == nil or score > bestScore then best, bestScore = it, score end
-                        end
-                    end
+    local scored = {}
+    for i = 1, #entries do
+        local rec = entries[i]
+        local it = rec.item
+        if it ~= nil then
+            local m = nil
+            pcall(function() m = need.matches(it) end)
+            if m and m ~= 0 then
+                local d = 0
+                if bx ~= nil and rec.x ~= nil then
+                    local dx, dy = bx - rec.x, by - rec.y
+                    d = math.sqrt(dx * dx + dy * dy)
                 end
+                if rec.z ~= nil and bz ~= nil then d = d + 20 * math.abs(rec.z - bz) end
+                scored[#scored + 1] = { rec = rec, score = need.fluid and m or -d, order = i }
             end
         end
     end
-    return best
+    table.sort(scored, function(a, c)
+        if a.score == c.score then return a.order < c.order end
+        return a.score > c.score
+    end)
+    for i = 1, #scored do
+        local rec = scored[i].rec
+        local alive = false
+        pcall(function() alive = rec.item:getContainer() == rec.cont end)
+        if alive then return rec.item end
+        BridgeHomeCache.dropEntry(rec)
+    end
+    return nil
 end
 
 
@@ -1023,7 +984,11 @@ function BridgeFetch.pullLoose(gun, want)
     end
     if moved <= 0 then return "noroom" end
     pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
+    noteMove()
     BridgeFetch.invalidateAmmoCache()
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.invalidate) == "function" then
+        BridgeHomeCache.invalidate("pull")
+    end
     log(string.format("home ammo: pulled %d loose %s from home (need %d, had %d)",
         moved, tostring(full), n, total))
     return "moved"
@@ -1095,7 +1060,11 @@ function BridgeFetch.pullCigarette()
         return "noroom"
     end
     pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
+    noteMove()
     log("took one cigarette from a home pack, pack stays in storage")
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.invalidate) == "function" then
+        BridgeHomeCache.invalidate("pull")
+    end
     return "moved"
 end
 
@@ -1141,7 +1110,11 @@ function BridgeFetch.pullItem(item, label, opts)
         return "noroom"
     end
     pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
+    noteMove()
     log("took " .. tostring(label) .. " (" .. tostring(itemType(item)) .. ") from a home container")
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.invalidate) == "function" then
+        BridgeHomeCache.invalidate("pull")
+    end
     return "moved"
 end
 

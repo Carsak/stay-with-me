@@ -7,7 +7,7 @@ A companion mod for Project Zomboid (Build 42). She walks with you, fights besid
 
 ## Layout
 
-`Contents/mods/Bridge` is the mod exactly as it ships on the Workshop. Lua lives in `common/media/lua` (`client`, `server`, `shared`).
+`Contents/mods/Bridge` is the mod exactly as it ships on the Workshop. Lua lives in `common/media/lua` (`client`, `server`, `shared`). Per-job code is in `client/work/tasks/`, one file per `BridgeTask.kinds` entry, split out of `client/work/BridgeTask.lua`; the loader discovers that folder automatically, so a new file needs no registration.
 
 The blank lines in the Lua files are intentional: comments are stripped at build time and replaced with empty lines, so line numbers match error logs and the development source.
 

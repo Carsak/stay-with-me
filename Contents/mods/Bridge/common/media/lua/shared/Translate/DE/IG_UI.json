@@ -15,6 +15,7 @@
     "IGUI_NotAlone_ChoreNoBrush": "Keine Zahnbürste",
     "IGUI_NotAlone_ChoreNoSink": "Kein Waschbecken",
     "IGUI_NotAlone_ChoreNoSmoke": "Keine Zigaretten",
+    "IGUI_NotAlone_ChoreNoLighter": "Kein Feuerzeug",
     "IGUI_NotAlone_ChoreNoStairs": "Etage nicht erreichbar",
     "IGUI_NotAlone_ChoreUnreachable": "Unerreichbar: %1 Min.",
     "IGUI_NotAlone_ChoreRunning": "Läuft",
