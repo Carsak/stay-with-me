@@ -198,7 +198,7 @@ function BridgeFastForward.unsafe(b, near, anyFloor)
         or (BridgeTask ~= nil and BridgeTask.active == true
             and (BridgeTask.kind == "sit" or BridgeTask.kind == "exercise"
                 or BridgeTask.kind == "read" or BridgeTask.kind == "lay"))
-    if not SAFE[asn] and not seated then return "state " .. asn end
+    if not SAFE[asn] then return "state " .. asn end
     if yes(b, "isDead") then return "dead" end
     if yes(b, "isOnFloor") then return "on the floor" end
     if yes(b, "isKnockedDown") then return "knocked down" end

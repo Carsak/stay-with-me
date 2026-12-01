@@ -124,6 +124,9 @@ function BridgeTask.kinds.exercise.update(body)
         BridgeTask.exerciseBudget = 0
         BridgeTask.exerciseReps = 0
         BridgeTask.exerciseHalfSaid = false
+        BridgeTask.exerciseRearmAt = nil
+        pcall(function() if BridgeMove ~= nil then BridgeMove.stopPath(body) end end)
+        if BridgeMove ~= nil then BridgeMove.moving = false end
         anim = exercisePick(body, nil)
         BridgeTask.exerciseAnim = anim
         BridgeTask.exerciseSwitchReps = 0
@@ -165,9 +168,24 @@ function BridgeTask.kinds.exercise.update(body)
     end
 
 
-    pcall(function()
-        if tostring(body:getBumpType()) ~= anim then body:setBumpType(anim) end
-    end)
+    local bump = ""
+    pcall(function() bump = tostring(body:getBumpType()) end)
+    if bump ~= anim then
+        pcall(function()
+            body:setVariable("BumpAnimFinished", false)
+            body:setBumpType(anim)
+        end)
+    elseif asn == "idle" then
+        BridgeTask.exerciseRearmAt = BridgeTask.exerciseRearmAt or 0
+        if BridgeTask.exerciseRearmAt < Bridge.time then
+            BridgeTask.exerciseRearmAt = Bridge.time + 0.25 * K.SECOND
+            pcall(function()
+                body:setVariable("BumpAnimFinished", false)
+                body:setBumpType("")
+                body:setBumpType(anim)
+            end)
+        end
+    end
 
 
     if BridgeTask.exerciseMirror == true then
@@ -284,6 +302,7 @@ end
 
 function BridgeTask.kinds.exercise.leave(body)
     exerciseClear(body)
+    BridgeTask.exerciseRearmAt = nil
     if BridgeTask.exerciseStowed then
         local b = body or (Bridge ~= nil and Bridge.body) or nil
         local main, sec = BridgeTask.exerciseHandMain, BridgeTask.exerciseHandSec

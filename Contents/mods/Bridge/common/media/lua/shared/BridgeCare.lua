@@ -158,7 +158,9 @@ end
 function BridgeCare.fluidUses(item)
     local n = 0
     pcall(function()
-        local amount = item:getFluidContainer():getAmount()
+        local fc = item:getFluidContainer()
+        if fc == nil then return end
+        local amount = fc:getAmount()
         if amount > BridgeCare.USE then n = math.ceil((amount - BridgeCare.USE) / BridgeCare.USE - 0.000001) end
     end)
     return n

@@ -508,6 +508,10 @@ function BridgeItems.apply(item, rec)
     if rec.fl ~= nil and rec.fa ~= nil then
         try(function()
             local fc = item:getFluidContainer()
+            if fc == nil then
+                warnOnce("fl:" .. tostring(rec.t), "fluid restore skipped for " .. tostring(rec.t) .. ": no fluid container")
+                return
+            end
             fc:Empty()
             fc:addFluid(rec.fl, rec.fa)
         end)
@@ -579,6 +583,10 @@ function BridgeItems.apply(item, rec)
     if type(rec.md) == "table" then
         try(function()
             local data = item:getModData()
+            if data == nil then
+                warnOnce("md:" .. tostring(rec.t), "item data restore skipped for " .. tostring(rec.t) .. ": no mod data")
+                return
+            end
             for k, v in pairs(rec.md) do data[k] = v end
         end)
     end

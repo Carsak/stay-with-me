@@ -178,6 +178,14 @@ local function troughPourApply(body, T)
     if target == nil or bucket == nil then return "skip" end
     local iso = troughIso(target)
     if iso == nil then return "skip" end
+    if iso.getWater == nil then
+        BridgeTask.troughFailed = true
+        if BridgeTask.troughSaidNoWater ~= true then
+            BridgeTask.troughSaidNoWater = true
+            Bridge.speak("JobTroughNoWater")
+        end
+        return "skip"
+    end
     local fc = nil
     pcall(function() fc = bucket:getFluidContainer() end)
     if fc == nil then return "skip" end

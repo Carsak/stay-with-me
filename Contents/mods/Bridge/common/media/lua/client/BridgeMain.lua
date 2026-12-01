@@ -5884,7 +5884,15 @@ local function updateZombieBody(body)
         or string.sub(asn, 1, 11) == "staggerback" or string.sub(asn, 1, 11) == "hitreaction"
         or string.sub(asn, 1, 11) == "knockeddown" or string.sub(asn, 1, 5) == "getup")
     if asn ~= Bridge.lastAsn and fallen then
-        log("body state " .. tostring(asn) .. " after " .. tostring(Bridge.lastAsn))
+        local onFloor, grapple, bumpFall, knocked, bump, fin = "?", "?", "?", "?", "?", "?"
+        pcall(function() onFloor = tostring(body:isOnFloor()) end)
+        pcall(function() grapple = tostring(body:isReanimatedForGrappleOnly()) end)
+        pcall(function() bumpFall = tostring(body:isBumpFall()) end)
+        pcall(function() knocked = tostring(body:isKnockedDown()) end)
+        pcall(function() bump = tostring(body:getBumpType()) end)
+        pcall(function() fin = tostring(body:getVariableBoolean("BumpAnimFinished")) end)
+        log(string.format("body state %s after %s (onFloor=%s grapple=%s bumpFall=%s knocked=%s bump=%s fin=%s)",
+            tostring(asn), tostring(Bridge.lastAsn), onFloor, grapple, bumpFall, knocked, bump, fin))
         if string.sub(asn, 1, 8) == "falldown" or string.sub(asn, 1, 8) == "onground" then
             local posed = false
             if BridgeTask ~= nil then
@@ -6769,6 +6777,7 @@ function Bridge.copyStaleEnd()
 end
 Events.OnTickEvenPaused.Add(function()
     if Bridge == nil then return end
+    if type(Bridge.every) == "function" and not Bridge.every(4) then return end
     pcall(Bridge.copyStaleEnd)
 end)
 
@@ -10613,7 +10622,7 @@ function Bridge.onTick()
     end
 
 
-    if BridgeBandits ~= nil and BridgeBandits.corpseTick ~= nil then pcall(BridgeBandits.corpseTick) end
+    if BridgeBandits ~= nil and BridgeBandits.corpseTick ~= nil and Bridge.every(4) then pcall(BridgeBandits.corpseTick) end
 
 
 

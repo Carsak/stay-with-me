@@ -79,16 +79,23 @@ function B.puff(body)
     return true
 end
 
+local simAcc = 0
+
 function B.tick()
     if not B.ready() then
         if #B.particles > 0 then B.particles = {} end
+        simAcc = 0
         return
     end
-    if #B.particles == 0 then return end
-    local dt = 0.033
-    pcall(function() dt = getGameTime():getRealworldSecondsSinceLastUpdate() end)
-    dt = tonumber(dt) or 0.033
-    if dt < 0 then dt = 0 elseif dt > 0.30 then dt = 0.30 end
+    if #B.particles == 0 then simAcc = 0 return end
+    local raw = 0.033
+    pcall(function() raw = getGameTime():getRealworldSecondsSinceLastUpdate() end)
+    raw = tonumber(raw) or 0.033
+    if raw < 0 then raw = 0 elseif raw > 0.30 then raw = 0.30 end
+    simAcc = simAcc + raw
+    if simAcc < 0.033 then return end
+    local dt = simAcc
+    simAcc = 0
     local wx, wy = wind()
     local drag = CigaretteSmoke.DRAG_PER_SEC or 0.45
     local rise = CigaretteSmoke.RISE_SPEED or 0.12

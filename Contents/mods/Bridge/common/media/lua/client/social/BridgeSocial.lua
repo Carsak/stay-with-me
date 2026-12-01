@@ -620,7 +620,11 @@ end
 
 
 function BridgeSocial.markGiven(item)
-    pcall(function() item:getModData().bridgeGiven = true end)
+    pcall(function()
+        local md = item:getModData()
+        if md == nil then return end
+        md.bridgeGiven = true
+    end)
 end
 
 
@@ -656,6 +660,7 @@ function BridgeSocial.forget(item)
     if item == nil then return end
     pcall(function()
         local md = item:getModData()
+        if md == nil then return end
         md.bridgeGiven = nil
         md.bridgeReceived = nil
         md.bridgeRecvPool = nil
@@ -1103,7 +1108,10 @@ function BridgeSocial.gift(item, pool)
     local r = rel()
     if r == nil then return nil end
     local given = false
-    pcall(function() given = item:getModData().bridgeGiven == true end)
+    pcall(function()
+        local md = item:getModData()
+        if md ~= nil then given = md.bridgeGiven == true end
+    end)
     if given then return "done" end
     rollDay(r)
     local g = BridgeSocial.GIFT[pool]
@@ -1139,7 +1147,10 @@ function BridgeSocial.giftPreview(item)
     local g = BridgeSocial.GIFT[pool]
     rollDay(r)
     local given = false
-    pcall(function() given = item:getModData().bridgeGiven == true end)
+    pcall(function()
+        local md = item:getModData()
+        if md ~= nil then given = md.bridgeGiven == true end
+    end)
     local bonus = tierBonus(r)
     local gf, gr = mult(g.f, giftMult()), mult(g.r, giftMult())
     local capFg, capRg = giftCaps()
@@ -1243,6 +1254,7 @@ function BridgeSocial.giftCommand(sub, a, b)
                     local flagged = false
                     pcall(function()
                         local md = it:getModData()
+                        if md == nil then return end
                         flagged = md.bridgeGiven == true or md.bridgeReceived == true
                     end)
                     match = flagged
@@ -1504,8 +1516,10 @@ function BridgeSocial.received(item)
 
     local got, lastPool = false, nil
     pcall(function()
-        got = item:getModData().bridgeReceived == true
-        lastPool = item:getModData().bridgeRecvPool
+        local md = item:getModData()
+        if md == nil then return end
+        got = md.bridgeReceived == true
+        lastPool = md.bridgeRecvPool
     end)
     if got and lastPool == pool then return false end
 
@@ -1518,8 +1532,10 @@ function BridgeSocial.received(item)
 
     if not pendingGift then
         pcall(function()
-            item:getModData().bridgeReceived = true
-            item:getModData().bridgeRecvPool = pool
+            local md = item:getModData()
+            if md == nil then return end
+            md.bridgeReceived = true
+            md.bridgeRecvPool = pool
         end)
     end
 
@@ -1583,7 +1599,10 @@ function BridgeSocial.maleGift(item, pool)
     local r = rel()
     if r == nil then return nil end
     local given = false
-    pcall(function() given = item:getModData().bridgeGiven == true end)
+    pcall(function()
+        local md = item:getModData()
+        if md ~= nil then given = md.bridgeGiven == true end
+    end)
     if given then return "done" end
     rollDay(r)
     local m = relMult()
@@ -1634,7 +1653,10 @@ function BridgeSocial.dressed(item)
     local r = rel()
     if r == nil or item == nil then return "no rel" end
     local given = false
-    pcall(function() given = item:getModData().bridgeGiven == true end)
+    pcall(function()
+        local md = item:getModData()
+        if md ~= nil then given = md.bridgeGiven == true end
+    end)
     if given then return "already given" end
     BridgeSocial.markGiven(item)
 

@@ -236,7 +236,10 @@ local function probeTick()
         end
     end
 end
-Events.OnTick.Add(function() pcall(probeTick) end)
+Events.OnTick.Add(function()
+    if Bridge ~= nil and type(Bridge.every) == "function" and not Bridge.every(2) then return end
+    pcall(probeTick)
+end)
 
 
 Events.OnTick.Add(function()

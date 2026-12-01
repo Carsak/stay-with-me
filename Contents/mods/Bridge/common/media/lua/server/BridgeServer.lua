@@ -4515,6 +4515,10 @@ BridgeServer.Commands.troughWater = function(player, args)
     local fc = nil
     pcall(function() fc = iso:getFluidContainer() end)
     if fc == nil then return reply("troughfeed", 0, false) end
+    if type(iso.getWater) ~= "function" then
+        log("troughWater: trough at " .. tostring(args.x) .. "," .. tostring(args.y) .. " has no getWater")
+        return reply("notready", 0, false)
+    end
     local water = tonumber(iso:getWater()) or 0
     local maxWater = tonumber(iso:getMaxWater()) or 0
     local free = math.max(0, maxWater - water)

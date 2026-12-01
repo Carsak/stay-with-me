@@ -876,6 +876,30 @@ local function poseFell(body)
         or string.find(asn, "getup", 1, true) == 1
 end
 
+local function rearmPoseBump(body, anim, key)
+    local asn, bump = "", ""
+    pcall(function() asn = tostring(body:getActionStateName()) end)
+    pcall(function() bump = tostring(body:getBumpType()) end)
+    if bump ~= anim then
+        pcall(function()
+            body:setVariable("BumpAnimFinished", false)
+            body:setBumpType(anim)
+        end)
+        return
+    end
+    if asn == "idle" then
+        local now = Bridge.time or 0
+        if (BridgeTask[key] or 0) < now then
+            BridgeTask[key] = now + 0.25 * K.SECOND
+            pcall(function()
+                body:setVariable("BumpAnimFinished", false)
+                body:setBumpType("")
+                body:setBumpType(anim)
+            end)
+        end
+    end
+end
+
 local function sitApplyDown(body, plan)
     local bsq, ssq = nil, nil
     pcall(function() bsq = body:getCurrentSquare() end)
@@ -1361,22 +1385,19 @@ function BridgeTask.kinds.sit.update(body)
         local face = sitFaceOf(plan.side, plan.dir)
         pcall(function() if face ~= nil then body:faceDirection(face) end end)
 
-        local bump, fin = "", false
+        local bump, fin, asn = "", false, ""
         pcall(function() bump = tostring(body:getBumpType()) end)
         pcall(function() fin = body:getVariableBoolean("BumpAnimFinished") == true end)
-        if bump == "SitChairDown" then BridgeTask.sitAnimSeen = true end
-        if not BridgeTask.sitAnimSeen and bump ~= "SitChairDown" then
-            local asn = ""
-            pcall(function() asn = tostring(body:getActionStateName()) end)
-            if asn == "idle" then
-                BridgeTask.sitRearmAt = (BridgeTask.sitRearmAt or 0)
-                if BridgeTask.sitRearmAt < Bridge.time then
-                    BridgeTask.sitRearmAt = Bridge.time + 0.25 * K.SECOND
-                    pcall(function() body:setVariable("BumpAnimFinished", false) end)
-                    pcall(function() body:setBumpType("") end)
-                    pcall(function() body:setBumpType("SitChairDown") end)
-                    U.log("sit: down clip lost in idle, re-issued")
-                end
+        pcall(function() asn = tostring(body:getActionStateName()) end)
+        if asn == "bumped" and bump == "SitChairDown" then BridgeTask.sitAnimSeen = true end
+        if not BridgeTask.sitAnimSeen and asn == "idle" then
+            BridgeTask.sitRearmAt = (BridgeTask.sitRearmAt or 0)
+            if BridgeTask.sitRearmAt < Bridge.time then
+                BridgeTask.sitRearmAt = Bridge.time + 0.25 * K.SECOND
+                pcall(function() body:setVariable("BumpAnimFinished", false) end)
+                pcall(function() body:setBumpType("") end)
+                pcall(function() body:setBumpType("SitChairDown") end)
+                U.log("sit: down clip stuck in idle, re-issued")
             end
         end
         local clipDone = BridgeTask.sitAnimSeen and (fin or bump ~= "SitChairDown")
@@ -1430,6 +1451,7 @@ function BridgeTask.kinds.sit.update(body)
         local readAnim = BridgeTask.sitRead and BridgeTask.SIT_READ_ANIM
             or (BridgeTask.sitSleep and BridgeTask.SIT_SLEEP_ANIM or "SitChair")
         pcall(function() if tostring(body:getBumpType()) ~= readAnim then body:setBumpType(readAnim) end end)
+        rearmPoseBump(body, readAnim, "sitRearmAt")
         Bridge.pose = { anim = readAnim, seat = true }
         if BridgeTask.sitRead then
             local held = nil
@@ -1506,6 +1528,7 @@ function BridgeTask.kinds.sit.leave(body)
     BridgeTask.sitUp = nil
     BridgeTask.sitSeatNoted = nil
     BridgeTask.sitSleep = nil
+    BridgeTask.sitRearmAt = nil
 end
 
 function BridgeTask.readFrac()
@@ -1591,7 +1614,11 @@ function BridgeTask.readBegin(body, book, posture)
     if primary ~= nil and BridgeWeapon ~= nil and type(BridgeWeapon.putAway) == "function" then
         pcall(function() BridgeWeapon.putAway(body) end)
     end
-    if posture ~= "chair" then clearPoseHands(body) end
+    if posture ~= "chair" then
+        pcall(function() if BridgeMove ~= nil then BridgeMove.stopPath(body) end end)
+        if BridgeMove ~= nil then BridgeMove.moving = false end
+        clearPoseHands(body)
+    end
     local prop = nil
     local ok, item = pcall(instanceItem, BridgeTask.READ_PROP)
     if ok and item ~= nil then
@@ -1901,22 +1928,19 @@ function BridgeTask.kinds.read.update(body)
         pcall(function() body:setX(nx) body:setY(ny) body:setLastX(nx) body:setLastY(ny) end)
         local face = sitFaceOf(plan.side, plan.dir)
         pcall(function() if face ~= nil then body:faceDirection(face) end end)
-        local bump, fin = "", false
+        local bump, fin, asn = "", false, ""
         pcall(function() bump = tostring(body:getBumpType()) end)
         pcall(function() fin = body:getVariableBoolean("BumpAnimFinished") == true end)
-        if bump == "SitChairDown" then BridgeTask.readAnimSeen = true end
-        if not BridgeTask.readAnimSeen and bump ~= "SitChairDown" then
-            local asn = ""
-            pcall(function() asn = tostring(body:getActionStateName()) end)
-            if asn == "idle" then
-                BridgeTask.readRearmAt = (BridgeTask.readRearmAt or 0)
-                if BridgeTask.readRearmAt < Bridge.time then
-                    BridgeTask.readRearmAt = Bridge.time + 0.25 * K.SECOND
-                    pcall(function() body:setVariable("BumpAnimFinished", false) end)
-                    pcall(function() body:setBumpType("") end)
-                    pcall(function() body:setBumpType("SitChairDown") end)
-                    U.log("read: down clip lost in idle, re-issued")
-                end
+        pcall(function() asn = tostring(body:getActionStateName()) end)
+        if asn == "bumped" and bump == "SitChairDown" then BridgeTask.readAnimSeen = true end
+        if not BridgeTask.readAnimSeen and asn == "idle" then
+            BridgeTask.readRearmAt = (BridgeTask.readRearmAt or 0)
+            if BridgeTask.readRearmAt < Bridge.time then
+                BridgeTask.readRearmAt = Bridge.time + 0.25 * K.SECOND
+                pcall(function() body:setVariable("BumpAnimFinished", false) end)
+                pcall(function() body:setBumpType("") end)
+                pcall(function() body:setBumpType("SitChairDown") end)
+                U.log("read: down clip stuck in idle, re-issued")
             end
         end
         local clipDone = BridgeTask.readAnimSeen and (fin or bump ~= "SitChairDown")
@@ -1972,6 +1996,7 @@ function BridgeTask.kinds.read.update(body)
             Bridge.pose = { anim = anim }
         end
         pcall(function() if tostring(body:getBumpType()) ~= anim then body:setBumpType(anim) end end)
+        rearmPoseBump(body, anim, "readRearmAt")
         if BridgeTask.readProp ~= nil then
             local held = nil
             pcall(function() held = body:getSecondaryHandItem() end)
@@ -2044,6 +2069,7 @@ function BridgeTask.kinds.read.leave(body)
         end)
     end
     BridgeTask.readProp = nil
+    BridgeTask.readRearmAt = nil
     if BridgeTask.readPosture == "chair" then
         sitClear(body, BridgeTask.readChairPlan)
     else
@@ -2571,6 +2597,7 @@ function BridgeTask.kinds.lay.update(body)
         BridgeTask.layAnim = anim
         bedJoin(body, plan)
         pcall(function() if tostring(body:getBumpType()) ~= anim then body:setBumpType(anim) end end)
+        rearmPoseBump(body, anim, "layRearmAt")
         Bridge.pose = nil
         local lx = plan.lieX or plan.seatX
         local ly = plan.lieY or plan.seatY
@@ -2619,4 +2646,5 @@ function BridgeTask.kinds.lay.leave(body)
     BridgeTask.layPlan = nil
     BridgeTask.layUp = nil
     BridgeTask.laySleep = false
+    BridgeTask.layRearmAt = nil
 end
