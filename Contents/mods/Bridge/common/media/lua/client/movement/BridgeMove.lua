@@ -4099,6 +4099,11 @@ function DOOR.blacklistDoor(body, object, reason, keyOverride)
     if key ~= nil then
         BridgeMove.badDoors[key] = { expires = Bridge.time + BAD_DOOR_TICKS, obj = object,
             reason = reason, wasOpen = wasOpen }
+        if string.sub(key, 1, 5) == "room:" then
+            BridgeMove.interiorFailKey = key
+            BridgeMove.interiorFailTrans = string.match(key, "^(room:[^>]+>[^@]+)")
+            BridgeMove.interiorFailUntil = Bridge.time + 600
+        end
     end
     BridgeMove.doorFailObj = object
     BridgeMove.doorFailUntil = Bridge.time + BAD_DOOR_TICKS

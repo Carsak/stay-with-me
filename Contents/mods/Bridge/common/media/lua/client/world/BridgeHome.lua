@@ -412,10 +412,24 @@ function BridgeHome.computeRange(h)
 end
 
 
-function BridgeHome.contains(x, y, z, margin)
+-- Grid-only test: is this point inside the home footprint and floor range?
+-- This is the check every home-gated feature should use. It matches
+-- BridgeFetch.nearHome and the BridgeDeposit guards, which call homeHas directly.
+function BridgeHome.inArea(x, y, z, margin)
     local h = BridgeHome.get()
     if h == nil or x == nil or y == nil or z == nil then return false end
-    if not BridgeData.homeHas(h, x, y, z, margin, BridgeHome.allFloorsOn()) then return false end
+    return BridgeData.homeHas(h, x, y, z, margin, BridgeHome.allFloorsOn()) == true
+end
+
+
+-- Grid test plus building identity. The extra building gate is only meaningful
+-- where the caller needs the exact building the home was registered against,
+-- such as stand-square selection. A home footprint that spans a building and
+-- open ground fails this test while the body is inside the building, so do not
+-- use it as a plain "is she in the home area" check.
+function BridgeHome.contains(x, y, z, margin)
+    if not BridgeHome.inArea(x, y, z, margin) then return false end
+    local h = BridgeHome.get()
     local sq = nil
     pcall(function()
         local cell = getCell()

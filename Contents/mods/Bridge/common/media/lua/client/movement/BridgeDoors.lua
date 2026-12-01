@@ -55,6 +55,25 @@ local function dist2d(ax, ay, bx, by)
 end
 BridgeDoors.dist2d = dist2d
 
+-- Room identity helper.
+-- sq:getRoomID() is a 64-bit Java long. Above 2^53 Lua cannot represent every
+-- integer, so distinct rooms can collapse onto the same double and merge in the
+-- room graph. IsoRoom userdata identity does not have that problem, so the graph
+-- and every room comparison use the object. This registry gives each object a
+-- small stable integer for readable, collision-free log/blacklist keys.
+local roomLabels, roomLabelNext = {}, 0
+local function roomLabel(room)
+    if room == nil then return "-1" end
+    local n = roomLabels[room]
+    if n == nil then
+        roomLabelNext = roomLabelNext + 1
+        n = roomLabelNext
+        roomLabels[room] = n
+    end
+    return tostring(n)
+end
+BridgeDoors.roomLabel = roomLabel
+
 local function nowMs()
     local ms = nil
     pcall(function() ms = getTimestampMs() end)
@@ -1042,7 +1061,10 @@ local UNKNOWN = { tooBig = true, links = {}, reach = {} }
 local function roomNode(sq, building)
     local node = OUTSIDE
     pcall(function()
-        if sq:getBuilding() == building and sq:getRoom() ~= nil then node = sq:getRoomID() end
+        if sq:getBuilding() == building then
+            local room = sq:getRoom()
+            if room ~= nil then node = room end
+        end
     end)
     return node
 end
@@ -1102,7 +1124,7 @@ local function stepGraph(p)
         local sq = cell:getGridSquare(p.x, p.y, p.z)
         if sq ~= nil then
             local a = roomNode(sq, p.building)
-            if a ~= OUTSIDE and p.rooms[a] == nil then p.rooms[a] = sq:getRoom() end
+            if a ~= OUTSIDE and p.rooms[a] == nil then p.rooms[a] = a end
             for n = 1, 2 do
                 local other = cell:getGridSquare(p.x + (n == 1 and 1 or 0), p.y + (n == 2 and 1 or 0), p.z)
                 if other ~= nil then
@@ -1260,7 +1282,7 @@ function BridgeDoors.canReachInterior(fromSq, toSq)
     return result == true
 end
 
-function BridgeDoors.findInteriorPortal(building, z, fromRoom, toRoom, fromX, fromY, toX, toY)
+function BridgeDoors.findInteriorPortal(building, z, fromRoom, toRoom, fromX, fromY, toX, toY, avoid)
     if building == nil or fromRoom == nil or toRoom == nil then return nil end
     if fromRoom == OUTSIDE or toRoom == OUTSIDE or fromRoom == toRoom then return nil end
     local g = roomGraph(building, z)
@@ -1288,18 +1310,26 @@ function BridgeDoors.findInteriorPortal(building, z, fromRoom, toRoom, fromX, fr
     if cell == nil then return nil end
     local goalX = toX or fromX
     local goalY = toY or fromY
-    local best, bestScore = nil, math.huge
+    local dStart = dist2d(fromX, fromY, goalX, goalY)
+    local best, bestKey, bestScore = nil, nil, math.huge
     for i = 1, #list do
         local p = list[i]
-        local farSq = cell:getGridSquare(p.bx, p.by, p.z)
-        local standable = false
-        if farSq ~= nil then pcall(function() standable = farSq:isFree(false) == true end) end
-        if standable then
-            local dNow = dist2d(fromX, fromY, p.ax + 0.5, p.ay + 0.5)
-            local dGoal = dist2d(p.bx + 0.5, p.by + 0.5, goalX, goalY)
-            local score = dNow + dGoal
-            if not p.free then score = score + 4 end
-            if score < bestScore then best, bestScore = p, score end
+        local key = "room:" .. roomLabel(fromRoom) .. ">" .. roomLabel(nextRoom)
+            .. "@" .. p.ax .. "," .. p.ay
+        if avoid == nil or not avoid[key] then
+            local farSq = cell:getGridSquare(p.bx, p.by, p.z)
+            local standable = false
+            if farSq ~= nil then pcall(function() standable = farSq:isFree(false) == true end) end
+            if standable then
+                local dNow = dist2d(fromX, fromY, p.ax + 0.5, p.ay + 0.5)
+                local dGoal = dist2d(p.bx + 0.5, p.by + 0.5, goalX, goalY)
+                local score = dNow + dGoal
+                if dGoal > dStart + 0.25 then
+                    score = score + (dGoal - dStart) * 3
+                end
+                if not p.free then score = score + (BridgeDoors.CLOSED_PENALTY or 1) end
+                if score < bestScore then best, bestKey, bestScore = p, key, score end
+            end
         end
     end
     if best == nil then return nil end
@@ -1308,10 +1338,8 @@ function BridgeDoors.findInteriorPortal(building, z, fromRoom, toRoom, fromX, fr
     if near == nil or far == nil then return nil end
     local door = nil
     pcall(function() door = near:getDoorTo(far) end)
-    local key = "room:" .. tostring(fromRoom) .. ">" .. tostring(nextRoom)
-        .. "@" .. best.ax .. "," .. best.ay
     return { obj = door, kind = door ~= nil and "door" or "arch", near = near, far = far,
-        key = key, nextRoom = nextRoom, interior = true,
+        key = bestKey, nextRoom = nextRoom, interior = true,
         dNear = dist2d(fromX, fromY, best.ax + 0.5, best.ay + 0.5),
         dFar = dist2d(best.bx + 0.5, best.by + 0.5, goalX, goalY), extra = 0 }
 end

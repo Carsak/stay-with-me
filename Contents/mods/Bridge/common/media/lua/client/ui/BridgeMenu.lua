@@ -413,7 +413,7 @@ function BridgeMenu.onHome()
     local inside = false
     if Bridge ~= nil and Bridge.body ~= nil then
         pcall(function()
-            inside = BridgeHome.contains(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
+            inside = BridgeHome.inArea(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
         end)
     end
     if not inside then
@@ -579,7 +579,7 @@ local function buildMindHouse(context, playerNum, env)
     local inside = false
     if hasHome and Bridge ~= nil and Bridge.body ~= nil then
         pcall(function()
-            inside = BridgeHome.contains(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
+            inside = BridgeHome.inArea(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
         end)
     end
     local homeOpt = context:addOption(tr("HomeMode"), nil, BridgeMenu.onHome)
