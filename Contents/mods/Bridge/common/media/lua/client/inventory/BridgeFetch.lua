@@ -1347,19 +1347,29 @@ function BridgeFetch.jobMissing(kind, targets)
                 for i = 1, #am do add(am[i]) end
             end
         elseif kind == "animalCare" then
-            if BridgeTask.findCleanStainItem(b) == nil
-                    and BridgeWorkSelect ~= nil and type(BridgeWorkSelect.hutchNeedsFloor) == "function" then
-                local needFloor = false
+            if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.hutchInfo) == "function" then
+                local needFloor, otherWork = false, false
                 for i = 1, #targets do
                     local t = targets[i]
                     if type(t) == "table" and t.hutch ~= nil then
-                        pcall(function()
-                            needFloor = BridgeWorkSelect.hutchNeedsFloor(t.hutch) == true
-                        end)
+                        local info = nil
+                        pcall(function() info = BridgeWorkSelect.hutchInfo(t.hutch) end)
+                        if info ~= nil then
+                            if info.needsFloor == true then needFloor = true end
+                            if info.needsEggs == true or info.needsNest == true then otherWork = true end
+                        end
                     end
-                    if needFloor then break end
                 end
-                if needFloor then out[#out + 1] = "cleanImplement" end
+                if needFloor and BridgeTask.findCleanStainItem(b) == nil then
+                    out[#out + 1] = "cleanImplement"
+                end
+                if needFloor and not otherWork then
+                    local cont = nil
+                    if BridgeGardening ~= nil and type(BridgeGardening.findWaterContainer) == "function" then
+                        pcall(function() cont = BridgeGardening.findWaterContainer(b) end)
+                    end
+                    if cont == nil then out[#out + 1] = "waterContainer" end
+                end
             end
         elseif kind == "petAnimals" then
             if BridgeAnimalCare == nil then return end

@@ -3496,6 +3496,8 @@ function BridgeTask.speakMissing(kind, missingOverride)
     if kind == "animalCare" then
         if missing == "cleanImplement" then
             Bridge.speak("JobHutchNoTool")
+        elseif missing == "waterContainer" then
+            Bridge.speak("JobNoBucket")
         else
             Bridge.speak("JobNoHutches")
         end

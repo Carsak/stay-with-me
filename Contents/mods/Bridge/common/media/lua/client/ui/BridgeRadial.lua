@@ -21,13 +21,25 @@ local ICONS = {
     workLoot = "media/textures/RadialMenu/WorkLootSubmenu.png",
     animals = "media/textures/RadialMenu/WorkAnimalsSubmenu.png",
     gardening = "media/textures/RadialMenu/WorkGardeningSubmenu.png",
-    plantSeeds = "media/textures/RadialMenu/WorkTendPlants.png",
+    plantSeeds = "media/textures/RadialMenu/WorkPlantSeeds.png",
     tendCrops = "media/textures/RadialMenu/WorkTendPlants.png",
     harvestCrops = "media/textures/RadialMenu/WorkHarvestCrops.png",
     digFurrows = "media/textures/RadialMenu/WorkDigFurrows.png",
     tendAnimals = "media/textures/RadialMenu/WorkTendAnimals.png",
     fillTroughs = "media/textures/RadialMenu/WorkManageTroughs.png",
     doors = "media/textures/RadialMenu/WorkDoorSubmenu.png",
+    openings = "media/textures/RadialMenu/WorkOpeningsMenu.png",
+    windowsMenu = "media/textures/RadialMenu/WorkWindowsMenu.png",
+    curtainsMenu = "media/textures/RadialMenu/WorkCurtainsMenu.png",
+    lightsMenu = "media/textures/RadialMenu/WorkLightsSubmenu.png",
+    openDoors = "media/textures/RadialMenu/WorkOpenDoors.png",
+    closeDoors = "media/textures/RadialMenu/WorkCloseDoors.png",
+    openWindows = "media/textures/RadialMenu/WorkOpenWindows.png",
+    closeWindows = "media/textures/RadialMenu/WorkCloseWindows.png",
+    openCurtains = "media/textures/RadialMenu/WorkOpenCurtains.png",
+    closeCurtains = "media/textures/RadialMenu/WorkCloseCurtains.png",
+    lightsOn = "media/textures/RadialMenu/WorkLightsOn.png",
+    lightsOff = "media/textures/RadialMenu/WorkLightsOff.png",
     depositHome = "media/textures/RadialMenu/WorkDepositAllLoot.png",
     depositArea = "media/textures/RadialMenu/WorkDepositLootInArea.png",
     self = "media/textures/RadialMenu/SelfMenu.png",
@@ -367,8 +379,7 @@ local CONTAINER_WORK = {
     loot = { label = "WindowLoot", icon = ICONS.workLoot },
     animals = { label = "Animals", icon = ICONS.animals },
     gardening = { label = "Gardening", icon = ICONS.gardening },
-    doors = { label = "Openings", icon = ICONS.doors },
-    lights = { label = "Lights", icon = ICONS.doors },
+    doors = { label = "Openings", icon = ICONS.openings },
 }
 
 local function lootEntries(playerNum)
@@ -499,37 +510,38 @@ local function workEntries(playerNum)
     return out
 end
 
-local function lightEntries(playerNum)
-    local out = {}
-    if BridgeTask == nil then return out end
-    if BridgeTask.active then return out end
-    if BridgeTask.LIGHTS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
-        out[#out + 1] = make(tr("JobLightsOn"), ICONS.doors, BridgeMenu.onJobLightsOn)
-        out[#out + 1] = make(tr("JobLightsOff"), ICONS.doors, BridgeMenu.onJobLightsOff)
-    end
-    return out
-end
-
 local function doorGroupEntries(group)
     local out = {}
     if BridgeTask == nil then return out end
     if group == "doors" then
         if BridgeTask.DOORS_ENABLED == 1 then
-            out[#out + 1] = make(tr("JobOpenDoors"), ICONS.doors, BridgeMenu.onJobOpenDoors)
-            out[#out + 1] = make(tr("JobCloseDoors"), ICONS.doors, BridgeMenu.onJobCloseDoors)
+            out[#out + 1] = make(tr("JobOpenDoors"), ICONS.openDoors, BridgeMenu.onJobOpenDoors)
+            out[#out + 1] = make(tr("JobCloseDoors"), ICONS.closeDoors, BridgeMenu.onJobCloseDoors)
         end
     elseif group == "windows" then
         if BridgeTask.WINDOWS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
-            out[#out + 1] = make(tr("JobOpenWindows"), ICONS.doors, BridgeMenu.onJobOpenWindows)
-            out[#out + 1] = make(tr("JobCloseWindows"), ICONS.doors, BridgeMenu.onJobCloseWindows)
+            out[#out + 1] = make(tr("JobOpenWindows"), ICONS.openWindows, BridgeMenu.onJobOpenWindows)
+            out[#out + 1] = make(tr("JobCloseWindows"), ICONS.closeWindows, BridgeMenu.onJobCloseWindows)
         end
     elseif group == "curtains" then
         if BridgeTask.CURTAINS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
-            out[#out + 1] = make(tr("JobOpenCurtains"), ICONS.doors, BridgeMenu.onJobOpenCurtains)
-            out[#out + 1] = make(tr("JobCloseCurtains"), ICONS.doors, BridgeMenu.onJobCloseCurtains)
+            out[#out + 1] = make(tr("JobOpenCurtains"), ICONS.openCurtains, BridgeMenu.onJobOpenCurtains)
+            out[#out + 1] = make(tr("JobCloseCurtains"), ICONS.closeCurtains, BridgeMenu.onJobCloseCurtains)
+        end
+    elseif group == "lights" then
+        if BridgeTask.LIGHTS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
+            out[#out + 1] = make(tr("JobLightsOn"), ICONS.lightsOn, BridgeMenu.onJobLightsOn)
+            out[#out + 1] = make(tr("JobLightsOff"), ICONS.lightsOff, BridgeMenu.onJobLightsOff)
         end
     end
     return out
+end
+
+local function lightEntries(playerNum)
+    local out = {}
+    if BridgeTask == nil then return out end
+    if BridgeTask.active then return out end
+    return doorGroupEntries("lights")
 end
 
 local function doorEntries(playerNum)
@@ -537,14 +549,15 @@ local function doorEntries(playerNum)
     if BridgeTask == nil then return out end
     if BridgeTask.active then return out end
     local groups = {
-        { ring = "doorsDoors", group = "doors", label = "Doors" },
-        { ring = "doorsWindows", group = "windows", label = "Windows" },
-        { ring = "doorsCurtains", group = "curtains", label = "Curtains" },
+        { ring = "doorsDoors", group = "doors", label = "Doors", icon = ICONS.doors },
+        { ring = "doorsWindows", group = "windows", label = "Windows", icon = ICONS.windowsMenu },
+        { ring = "doorsCurtains", group = "curtains", label = "Curtains", icon = ICONS.curtainsMenu },
+        { ring = "lights", group = "lights", label = "Lights", icon = ICONS.lightsMenu },
     }
     for i = 1, #groups do
         local g = groups[i]
         if #doorGroupEntries(g.group) > 0 then
-            out[#out + 1] = make(tr(g.label), ICONS.doors, function() BridgeRadial.showRing(g.ring, playerNum) end)
+            out[#out + 1] = make(tr(g.label), g.icon, function() BridgeRadial.showRing(g.ring, playerNum) end)
         end
     end
     return out
@@ -1205,7 +1218,7 @@ function BridgeRadial.openTop(playerNum)
     guarded(fillTop, playerNum)
 end
 
-local RING_PARENT = { loot = "work", animals = "work", gardening = "work", seeds = "gardening", doors = "work", doorsDoors = "doors", doorsWindows = "doors", doorsCurtains = "doors", lights = "work" }
+local RING_PARENT = { loot = "work", animals = "work", gardening = "work", seeds = "gardening", doors = "work", doorsDoors = "doors", doorsWindows = "doors", doorsCurtains = "doors", lights = "doors" }
 
 local function fillRing(ring, playerNum)
     local menu = getPlayerRadialMenu(playerNum)

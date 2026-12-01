@@ -399,3 +399,85 @@ Compatibility:
 - Xanny Arms: Added support for magazines; all other gun features work by default.
 
 [ ------ ]
+
+[ v0.7 ]
+Home Life
+
+Changelog:
+
+Viewpoint Support:
+- Stay With Me is now bundled with a separate, optional Stay With Me - Viewpoint Compatibility/Texture Fix Patch. Enable it through the mod menu.
+- The patch includes a fix for the low-quality VFX and adds support for the character menu, character dialog text, and progress/stamina bar misalignments.
+
+Home Chores:
+- Set your companion to Mind the house and she runs the place. She tends crops, feeds animals, cleans blood and dirt, chops trees, closes windows and curtains, drags corpses to your pile, and stores loot in marked containers.
+- Configure everything under the Home & Chores menu.
+- She scans the home, ranks jobs by priority, and handles the most urgent first. Toggle any chore on or off, force one instantly, or check the status text to see exactly why she is waiting.
+- Chores she can do: tend crops, harvest, care for animals, fill troughs, clean stains/blood/dirt, clear plants, chop trees, close windows, close curtains, turn lights on/off, drag corpses, deposit loot.
+- Downtime: wash, shower, bathe, exercise, sit, read, brush teeth, smoke, roam.
+
+New Jobs:
+- Open/Close Curtains
+- Open/Close Windows
+- Turn Lights On/Off
+- Note: Door, curtain, window, and light jobs are now under a Work > Openings menu.
+
+LLM Integration:
+- Packaged inside the mod folder is a file named AI_AGENTS.md, which explains how to set up LLM integration.
+- Formal ZB or PowerShell script integration will be added in a future update.
+
+New Sandbox Settings:
+- Companion XP Share option. This setting controls how much of the XP the player earns from skills the companion receives. The options are Off, 25%, 50% (default), 75%, and 100%.
+- Expanded the controller radial menu button options to the full set of 15.
+- Shower/Bath cooldown, water usage, and duration settings.
+
+Changes:
+
+New Rin Actions:
+- Climb ladders (she will follow you up or down them)
+- Sit together/lie together (you and Rin sit or lie down at the same time)
+- Pry vehicle doors
+- Read literature
+- Take a bath
+- Eat food (cosmetic)
+- Brush teeth
+- Lie down/sleep on chairs and sofas
+- Smoke cigarettes
+
+General:
+- Rin can now read skill books and gain XP bonuses like a player.
+- Corpse Hauling: Added a button in the home menu to designate a drop-off spot. Increased the amount of time before the job times out, and she no longer shuts doors on herself.
+- Rin's guns now support suppressors.
+- Rin now walks instead of running on tasks.
+- Rin's stamina bar now only shows when it is below 100%, if enabled.
+- You can now generate a bug report from the home icon on the left side of the screen when Rin is not spawned.
+- Generate bug report now copies recent Lua errors.
+- Home menu now colors different floors when you enable all floors.
+- "Treat my Wounds" now only shows in the menus when you are actually injured.
+- More environmental reactions: car/house alarms.
+- Synced IT/ES translations.
+
+Bug Fixes:
+- Fixed 25+ individual navigation bugs.
+- Improved shower mounting and navigation. She now snap-teleports into the shower instead of trying to mount it.
+- Fixed flashlight strobing. Replaced it with a real-time light calculation to avoid the 50 ms on/off light sampling. Note: Not fixed on Viewpoint, because Viewpoint creates visible light coronas with IsoLightSources.
+- Fixed the flashlight not shutting off in rooms lit by light switches.
+- Fixed bed positioning putting her on the edge of the bed instead of at the head.
+- Fixed prying a door failing due to the correct side of the door not being selected.
+- Fixed Rin climbing over interior log walls. She also now declines to climb walls when a roof is directly above the fence.
+- When set to spawn elsewhere from the pre-ingame menu, Rin now only spawns on the ground level and can drift no more than 24 tiles away. Fixed the meeting marker to align properly with her position and added proper hints.
+- Fixed grass clippings remaining after a reload in multiplayer.
+- Car seat puppet has the same protections from gore/VFX mods as Rin.
+- Fixed Marz guns getting improper attachments.
+
+Optimizations:
+- Overhauled the navigation system for following, stair climbing, and jobs. Consolidated all navigation decisions into BridgeRoute.
+
+Compatibility:
+- Muzzle Smoke: Rin's gun has visible muzzle smoke when this mod is enabled.
+- Urla - A dog mod (Beta): Rin no longer attacks the dog.
+- Quest Survivors: Rin no longer attacks the NPCs.
+- Turret Arsenal | 炮塔军械库 [0.1.4 TEST]: Rin is no longer targeted by the turrets.
+- Viewpoint - Visceral: Rin is excluded from Visceral's shot wounds, gore capture, and death effects.
+
+[ ------ ]
