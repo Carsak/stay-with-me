@@ -1135,7 +1135,7 @@ function BridgeRoute.viaDoor(body, gx, gy, gz)
 end
 
 local SKIRT_SAMPLE_STEP = 0.5
-local SKIRT_SAMPLE_CAP = 24
+local SKIRT_SAMPLE_CAP = 48
 local SKIRT_BFS_NODES = 160
 local SKIRT_MAX_LEGS = 2
 local SKIRT_STALL_TICKS = 180
@@ -1148,10 +1148,10 @@ local function lineHitsBuilding(ax, ay, bx, by, z, bldId)
     local dx, dy = bx - ax, by - ay
     local len = math.sqrt(dx * dx + dy * dy)
     if len < 0.01 then return false end
-    local capped = math.min(len, SKIRT_SAMPLE_CAP)
-    local steps = math.max(1, math.ceil(capped / SKIRT_SAMPLE_STEP))
+    local steps = math.max(1, math.ceil(len / SKIRT_SAMPLE_STEP))
+    if steps > SKIRT_SAMPLE_CAP * 2 then steps = SKIRT_SAMPLE_CAP * 2 end
     for i = 1, steps do
-        local t = (i / steps) * (capped / len)
+        local t = i / steps
         local sx = math.floor(ax + dx * t)
         local sy = math.floor(ay + dy * t)
         local sq = cell:getGridSquare(sx, sy, z)
@@ -1819,7 +1819,9 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
                       local found = nil
                       pcall(function() found = findExteriorSkirt(body, bsq, gx, gy, bz, bldId) end)
                       if found ~= nil and found.clears == true
-                              and dist2d(body:getX(), body:getY(), found.x, found.y) > 0.45 then
+                              and dist2d(body:getX(), body:getY(), found.x, found.y) > 0.45
+                              and dist2d(found.x, found.y, gx, gy)
+                                  < dist2d(body:getX(), body:getY(), gx, gy) - 0.5 then
                           BridgeMove.outsideSkirt = { x = found.x, y = found.y, z = found.z,
                               sig = skSig, best = math.huge, bestAt = Bridge.time }
                           sk = BridgeMove.outsideSkirt

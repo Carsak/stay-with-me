@@ -8,8 +8,9 @@ BridgeChores.info = "idle"
 
 local FLOOR = 60
 local SCAN_CHUNK = 8
+local SCAN_BUDGET = 8
 local TTL_OCCUPIED_MS = 45 * 1000
-local TTL_EMPTY_MS = 5 * 60 * 1000
+local TTL_EMPTY_MS = 30 * 1000
 local TTL_DOOR_EMPTY_MS = 5 * 1000
 local DECISION_GAP = 1 * FLOOR
 local IDLE_GAP = 75 * FLOOR
@@ -482,14 +483,14 @@ local function ensureScan(id, h)
     return sh
 end
 
-local function rebuild(id)
+local function rebuild(id, z)
     local sh = S.scan[id]
     if sh == nil then return end
     local out, seen = {}, {}
     local complete = #sh.order > 0
     for i = 1, #sh.order do
         local ch = sh.order[i]
-        if ch.at == nil then complete = false end
+        if (z == nil or ch.z == z) and ch.at == nil then complete = false end
         for j = 1, #(ch.list or {}) do
             local t = ch.list[j]
             local key = targetKey(t)
@@ -1061,12 +1062,16 @@ local function scanStep(body)
     local _, _, anchorZ = BridgeHome.anchor(z)
     local allowOther = (S.scanCount % 4) == 3
     local start = nowMs()
+    local budget = SCAN_BUDGET
     local n = #SCAN_ROWS
     local function normalFloor(fz)
         return fz == z or (anchorZ ~= nil and fz == anchorZ)
     end
-    for step = 1, n do
-        local idx = ((S.scanRow + step - 1) % n) + 1
+    local misses = 0
+    local base = S.scanRow
+    for step = 1, n * SCAN_BUDGET do
+        if misses >= n then return end
+        local idx = ((base + step - 1) % n) + 1
         local id = SCAN_ROWS[idx]
         local doorsRow = (id == "closeWindows")
         local kind = choreKind(id)
@@ -1102,14 +1107,19 @@ local function scanStep(body)
                 due.list = list
                 due.empty = #list == 0
                 due.at = nowMs()
-                rebuild(id)
+                rebuild(id, z)
                 local wasReady = S.scanReady
                 if scanIsComplete() then S.scanReady = true end
                 if S.scanReady and not wasReady and BridgeLog ~= nil and type(BridgeLog.scanSummary) == "function" then
                     pcall(BridgeLog.scanSummary)
                 end
-                return
+                budget = budget - 1
+                if budget <= 0 then return end
+            else
+                misses = misses + 1
             end
+        else
+            misses = misses + 1
         end
     end
 end
@@ -2239,6 +2249,11 @@ local function idleTargets(body, h)
     end
 
     local IDLE_ORDER = { "roam", "sit", "read", "exercise", "wash", "shower", "bath", "brush", "smoke" }
+    local IDLE_TIERS = {
+        { "exercise", "wash", "shower", "bath", "brush", "smoke" },
+        { "roam" },
+        { "sit", "read" },
+    }
     local IDLE_WEIGHT = { roam = 3, sit = 2, read = 2, exercise = 1, wash = 1, shower = 1, bath = 1, brush = 1, smoke = 1 }
     local cands = {}
     for i = 1, #IDLE_ORDER do
@@ -2260,23 +2275,32 @@ local function idleTargets(body, h)
         end
     end
     local guard = 0
-    while #cands > 0 and guard < 8 do
-        guard = guard + 1
-        local total = 0
-        for i = 1, #cands do total = total + (IDLE_WEIGHT[cands[i]] or 1) end
-        local pick, pickIdx = nil, nil
-        if total > 0 then
-            local roll = ZombRand(total)
-            local acc = 0
-            for i = 1, #cands do
-                acc = acc + (IDLE_WEIGHT[cands[i]] or 1)
-                if roll < acc then pick, pickIdx = cands[i], i break end
+    for t = 1, #IDLE_TIERS do
+        local tier = IDLE_TIERS[t]
+        local pool = {}
+        for i = 1, #tier do
+            for j = 1, #cands do
+                if cands[j] == tier[i] then pool[#pool + 1] = tier[i] break end
             end
         end
-        if pick == nil then break end
-        local started = startIdle(pick, body, h, now)
-        if started then return end
-        table.remove(cands, pickIdx)
+        while #pool > 0 and guard < 12 do
+            guard = guard + 1
+            local total = 0
+            for i = 1, #pool do total = total + (IDLE_WEIGHT[pool[i]] or 1) end
+            local pick, pickIdx = nil, nil
+            if total > 0 then
+                local roll = ZombRand(total)
+                local acc = 0
+                for i = 1, #pool do
+                    acc = acc + (IDLE_WEIGHT[pool[i]] or 1)
+                    if roll < acc then pick, pickIdx = pool[i], i break end
+                end
+            end
+            if pick == nil then break end
+            local started = startIdle(pick, body, h, now)
+            if started then return end
+            table.remove(pool, pickIdx)
+        end
     end
     S.nextIdleAt = now + IDLE_GAP
 end
@@ -2964,15 +2988,21 @@ function BridgeChores.debugRescan(scope)
     if BridgeData.CHORE_SET[scope] then
         invalidateRow(scope)
         S.statusCache[scope] = nil
+        if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.clearChunks) == "function" then
+            pcall(BridgeWorkSelect.clearChunks)
+        end
         S.seatKey, S.seatList = nil, nil
         S.showerKey, S.showerObj, S.showerSq = nil, nil, nil
         S.bathKey, S.bathObj, S.bathTub, S.bathSq, S.bathFacing = nil, nil, nil, nil, nil
         log("debug rescan " .. scope)
         return "rescan " .. scope
     end
-    local keepHome = S.homeKey
-    BridgeChores.invalidate()
-    S.homeKey = keepHome
+    for i = 1, #SCAN_ROWS do invalidateRow(SCAN_ROWS[i]) end
+    S.statusCache = {}
+    S.scanReady = false
+    if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.clearChunks) == "function" then
+        pcall(BridgeWorkSelect.clearChunks)
+    end
     S.seatKey, S.seatList = nil, nil
     S.seatReady = false
     S.seatChunks = {}

@@ -317,7 +317,18 @@ function BridgeTask.kinds.moveCorpses.update(body)
     pcall(function() sq = getCell():getGridSquare(target.x, target.y, target.z) end)
     local corpse = corpseOn(sq)
     if corpse == nil then
-
+        local mv, dead = -1, -1
+        pcall(function()
+            if sq ~= nil then
+                local a = sq:getStaticMovingObjects()
+                mv = a ~= nil and a:size() or 0
+                local b = sq:getDeadBodys()
+                dead = b ~= nil and b:size() or 0
+            end
+        end)
+        U.log(string.format("corpse gone t=%d,%d,%d sq=%s mv=%d dead=%d body=%.2f,%.2f",
+            target.x, target.y, target.z, tostring(sq ~= nil), mv, dead,
+            body:getX(), body:getY()))
         BridgeTask.info = "corpse gone"
         corpseBendClear(body)
         BridgeTask.current = nil

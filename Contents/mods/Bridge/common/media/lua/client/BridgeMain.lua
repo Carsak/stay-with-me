@@ -3040,6 +3040,32 @@ function Bridge.speakJob(key, a, b)
 end
 
 
+function Bridge.speakJobText(text)
+    if text == nil then return false end
+    if Bridge ~= nil and type(Bridge.speechAllowed) == "function"
+        and not Bridge.speechAllowed(tostring(text), "ambient") then return false end
+    local red = BridgeData ~= nil and type(BridgeData.owner) == "function" and BridgeData.owner() or nil
+    local body = Bridge ~= nil and Bridge.body or nil
+    if red ~= nil and body ~= nil then
+        local dx, dy = red:getX() - body:getX(), red:getY() - body:getY()
+        if dx * dx + dy * dy > 144 or math.abs(red:getZ() - body:getZ()) >= 1 then
+            return false
+        end
+    end
+    local T = BridgeTask
+    if T ~= nil then
+        local stamp = T.jobId or 0
+        if T.jobSayStamp ~= stamp then
+            T.jobSayStamp = stamp
+            T.jobSay = 0
+        end
+        if (T.jobSay or 0) >= (T.JOB_SAY_MAX or 2) then return false end
+        T.jobSay = (T.jobSay or 0) + 1
+    end
+    return Bridge.speakText(text)
+end
+
+
 
 
 

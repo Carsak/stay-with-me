@@ -46,7 +46,17 @@ function BridgeWash.sayLine(pool, fallbackKey)
     pcall(function()
         if BridgeMoments ~= nil and BridgeMoments.line ~= nil then text = BridgeMoments.line(pool) end
     end)
-    if text ~= nil and text ~= "" then Bridge.speakText(text) else Bridge.speak(fallbackKey) end
+    if text ~= nil and text ~= "" then
+        if Bridge ~= nil and type(Bridge.speakJobText) == "function" then
+            Bridge.speakJobText(text)
+        else
+            Bridge.speakText(text)
+        end
+    elseif Bridge ~= nil and type(Bridge.speakJob) == "function" then
+        Bridge.speakJob(fallbackKey)
+    else
+        Bridge.speak(fallbackKey)
+    end
 end
 
 local function sayWash(pool, key)

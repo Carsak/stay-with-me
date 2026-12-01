@@ -661,7 +661,13 @@ function BridgeGardening.harvestWithBag(plant, dest, skill)
         getInventory = function(self) return dest end,
         getStats = function(self) return { remove = function() end } end,
     }
+    local halo, saved = HaloTextHelper, nil
+    if halo ~= nil then
+        saved = halo.addText
+        halo.addText = function() end
+    end
     local ok, err = pcall(function() SFarmingSystem.instance:harvest(target, proxy) end)
+    if saved ~= nil then halo.addText = saved end
     if not ok then
         warn("harvest failed: " .. tostring(err))
         return false, "error", 0

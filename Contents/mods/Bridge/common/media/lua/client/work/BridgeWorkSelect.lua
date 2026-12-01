@@ -36,6 +36,13 @@ local function scanSquares(b, pad)
     return out or {}
 end
 
+local function scanSquaresLive(b, pad)
+    if b == nil then return {} end
+    local out = nil
+    pcall(function() out = BridgeWorkSelect.objectChunk(scanRect(b, pad), 0) end)
+    return out or {}
+end
+
 BridgeWorkSelect.scanRect = scanRect
 BridgeWorkSelect.scanSquares = scanSquares
 
@@ -753,7 +760,7 @@ function BridgeWorkSelect.corpsesIn(b)
     if b == nil then return list end
     local seen = {}
     local scanned, raw, dup, animal, burnSq = 0, 0, 0, 0, 0
-    local squares = scanSquares(b, 0)
+    local squares = scanSquaresLive(b, 0)
     for i = 1, #squares do
         local rec = squares[i]
         local sq = rec.sq
@@ -954,6 +961,10 @@ end
 local function objectChunkKey(rect)
     return tostring(rect.x1) .. ":" .. tostring(rect.y1) .. ":" .. tostring(rect.x2)
         .. ":" .. tostring(rect.y2) .. ":" .. tostring(rect.z)
+end
+
+function BridgeWorkSelect.clearChunks()
+    objectChunkCache = {}
 end
 
 function BridgeWorkSelect.objectChunk(rect, ttl)
