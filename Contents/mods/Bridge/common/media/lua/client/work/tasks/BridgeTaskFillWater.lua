@@ -72,6 +72,7 @@ local function fillApply(body, sink, item, amount)
     end
     pcall(function() item:syncItemFields() end)
     pcall(function() sendItemStats(item) end)
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     if isClient() then
         local sq = nil
         pcall(function() sq = sink:getSquare() end)

@@ -3459,9 +3459,11 @@ end
 local function needOf(body, gun, items)
     local now = Bridge.time or 0
     local rounds = BridgeGunfight.rounds or 0
+    local needTtl = 30
+    if BridgePerf ~= nil and type(BridgePerf.age) == "function" then needTtl = BridgePerf.age("needAmmo", 30) end
     if BridgeGunfight.needAmmo ~= nil and BridgeGunfight.needAmmoAt ~= nil
         and BridgeGunfight.needRounds == rounds
-        and now - BridgeGunfight.needAmmoAt < 30 then
+        and now - BridgeGunfight.needAmmoAt < needTtl then
         return BridgeGunfight.needAmmo
     end
     local need = refillNeed(body, gun, items)

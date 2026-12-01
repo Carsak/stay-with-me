@@ -70,6 +70,7 @@ local function emptyApply(body, item)
     pcall(function() cont:Empty() ok = true end)
     pcall(function() item:syncItemFields() end)
     pcall(function() sendItemStats(item) end)
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     U.log("empty " .. tostring(item:getName()) .. (ok and "" or " (failed)"))
 end
 

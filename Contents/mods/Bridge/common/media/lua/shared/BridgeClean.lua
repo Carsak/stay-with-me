@@ -345,7 +345,7 @@ local function floorBloodHere(square)
     local readable, has = false, false
     pcall(function()
         local chunk = square:getChunk()
-        if chunk == nil then return end
+        if chunk == nil then readable = true return end
         local q = chunk.floorBloodSplats
         if q == nil then return end
         local matched, ok = splatOnQueue(q, x, y, z)

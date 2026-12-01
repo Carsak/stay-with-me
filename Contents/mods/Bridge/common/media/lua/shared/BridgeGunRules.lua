@@ -2170,6 +2170,9 @@ local itemsEpoch = 0
 
 function BridgeGunRules.bumpItems()
     itemsEpoch = itemsEpoch + 1
+    if Bridge ~= nil and tonumber(Bridge.itemsChangedSeq) ~= nil then
+        Bridge.itemsChangedSeq = Bridge.itemsChangedSeq + 1
+    end
 end
 
 local function itemsTick()

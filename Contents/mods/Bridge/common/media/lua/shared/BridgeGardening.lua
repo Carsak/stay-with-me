@@ -1546,17 +1546,15 @@ function BridgeGardening.plantableCount(kind)
     return math.floor(tonumber(counts.plantable) or 0)
 end
 
-local bagCacheBody, bagCacheTick, bagCacheSeq, bagCacheGen, bagCacheList = nil, nil, nil, nil, nil
+local bagCacheBody, bagCacheSeq, bagCacheGen, bagCacheList = nil, nil, nil, nil
 
 function BridgeGardening.bagLists(body)
-    local tick = nil
     local seq, gen = 0, 0
     if Bridge ~= nil then
-        tick = tonumber(Bridge.tick)
         seq = tonumber(Bridge.itemsChangedSeq) or 0
     end
     if BridgeInventory ~= nil then gen = tonumber(BridgeInventory.wornBagGen) or 0 end
-    if body ~= nil and tick ~= nil and bagCacheBody == body and bagCacheTick == tick
+    if body ~= nil and bagCacheBody == body
             and bagCacheSeq == seq and bagCacheGen == gen and bagCacheList ~= nil then
         return bagCacheList
     end
@@ -1597,8 +1595,8 @@ function BridgeGardening.bagLists(body)
             end
         end)
     end
-    if tick ~= nil then
-        bagCacheBody, bagCacheTick, bagCacheSeq, bagCacheGen, bagCacheList = body, tick, seq, gen, lists
+    if body ~= nil then
+        bagCacheBody, bagCacheSeq, bagCacheGen, bagCacheList = body, seq, gen, lists
     end
     return lists
 end

@@ -921,6 +921,7 @@ local function applyWe(body, red, step)
     if not ok then return why or "we apply failed" end
     if step.water ~= nil then BridgeWoundExpCompat.spendWater(step.water) end
     if step.soap ~= nil then BridgeCare.consume(step.soap, false) end
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     if type(BridgeWoundExpCompat.push) == "function" then BridgeWoundExpCompat.push(red) end
     return nil
 end
@@ -980,6 +981,7 @@ local function apply(body, red, step)
         BridgeInventory.receive({ ids = { -1 }, recs = { returnRec } })
     end
     for _, it in ipairs(spent(step)) do BridgeCare.consume(it, false) end
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     return nil
 end
 

@@ -826,6 +826,7 @@ local function clean(body, sink, scope)
         end
     end)
     pcall(function() BridgeInventory.applyWorn(body) end)
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     pcall(function() body:resetModelNextFrame() end)
     pcall(function() body:resetModel() end)
     return water, washed
