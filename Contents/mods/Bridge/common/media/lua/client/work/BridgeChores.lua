@@ -1117,6 +1117,9 @@ end
 local ROAM_ANCHOR_NAMES = {
     kitchen = { "counter", "stove", "oven", "fridge", "freezer" },
     shelf = { "shelf", "dresser", "desk", "table" },
+    mirror = { "mirror" },
+    clock = { "clock" },
+    art = { "painting", "poster", "picture" },
 }
 
 local function roamAnchorKind(o)
@@ -1127,6 +1130,22 @@ local function roamAnchorKind(o)
         pcall(function() door = BridgeDoors.isDoor(o) == true end)
         if door then return "door" end
     end
+    if instanceof ~= nil then
+        local fire = false
+        pcall(function() fire = instanceof(o, "IsoFireplace") == true end)
+        if fire then return "fireplace" end
+        local tv = false
+        pcall(function() tv = instanceof(o, "IsoTelevision") == true end)
+        if tv then return "tv" end
+        local radio = false
+        pcall(function() radio = instanceof(o, "IsoRadio") == true end)
+        if radio then return "radio" end
+    end
+    if BridgeDoors ~= nil and type(BridgeDoors.isCurtain) == "function" then
+        local curtain = false
+        pcall(function() curtain = BridgeDoors.isCurtain(o) == true end)
+        if curtain then return "curtain" end
+    end
     local nm = nil
     pcall(function() nm = o:getName() end)
     if nm == nil then
@@ -1134,12 +1153,32 @@ local function roamAnchorKind(o)
     end
     nm = string.lower(tostring(nm or ""))
     if nm == "" then return nil end
-    local kinds = { "kitchen", "shelf" }
+    local kinds = { "kitchen", "shelf", "mirror", "clock", "art" }
     for i = 1, #kinds do
         local words = ROAM_ANCHOR_NAMES[kinds[i]]
         for j = 1, #words do
             if string.find(nm, words[j], 1, true) ~= nil then return kinds[i] end
         end
+    end
+    return nil
+end
+
+local function roamAnchorOn(o, kind)
+    if o == nil or kind == nil then return nil end
+    if kind == "fireplace" then
+        local lit = nil
+        pcall(function() lit = o:isLit() == true end)
+        return lit
+    end
+    if kind == "tv" or kind == "radio" then
+        local on = nil
+        pcall(function()
+            local dd = o:getDeviceData()
+            if dd ~= nil then
+                on = dd:getIsTurnedOn() == true and dd:isReceivingSignal() == true
+            end
+        end)
+        return on
     end
     return nil
 end
@@ -1173,7 +1212,8 @@ local function collectSeatChunk(ch)
                 end
                 local kind = roamAnchorKind(o)
                 if kind ~= nil then
-                    anchors[#anchors + 1] = { obj = o, x = rec.x, y = rec.y, z = ch.z, kind = kind }
+                    anchors[#anchors + 1] = { obj = o, x = rec.x, y = rec.y, z = ch.z, kind = kind,
+                        on = roamAnchorOn(o, kind) }
                 end
             end
         end
@@ -1461,25 +1501,45 @@ local function roamAnchors(h, body)
         local kind = rec.kind
         if kind == nil then kind = roamAnchorKind(o) end
         if kind == nil then return end
+        if rec.on == false then return end
         local sqKey = rec.x .. ":" .. rec.y .. ":" .. rec.z
-        local stand = standCache[sqKey]
+        local cacheKey = sqKey .. "|" .. kind
+        local stand = standCache[cacheKey]
         if stand == nil then
             local sq = nil
             pcall(function() sq = getCell():getGridSquare(rec.x, rec.y, rec.z) end)
             if sq ~= nil then
-                pcall(function() stand = BridgeDoors.standNear(sq, body) end)
+                if kind == "curtain" then
+                    if BridgeTask ~= nil and BridgeTask.U ~= nil
+                            and type(BridgeTask.U.curtainStand) == "function" then
+                        pcall(function() stand = BridgeTask.U.curtainStand(body, o) end)
+                    end
+                else
+                    pcall(function() stand = BridgeDoors.standNear(sq, body) end)
+                end
             end
-            standCache[sqKey] = stand or false
+            standCache[cacheKey] = stand or false
         end
         if stand == nil or stand == false then return end
         local sx, sy, sz = nil, nil, nil
-        pcall(function() sx, sy, sz = stand:getX(), stand:getY(), stand:getZ() end)
+        local standSq = nil
+        if type(stand) == "table" and stand.x ~= nil and stand.y ~= nil then
+            sx, sy, sz = stand.x, stand.y, stand.z
+        else
+            pcall(function() sx, sy, sz = stand:getX(), stand:getY(), stand:getZ() end)
+            standSq = stand
+        end
         if sx == nil or sy == nil then return end
         sx, sy, sz = math.floor(sx), math.floor(sy), math.floor(sz or z)
+        if standSq == nil then
+            pcall(function() standSq = getCell():getGridSquare(sx, sy, sz) end)
+        end
         if not BridgeHome.contains(sx, sy, sz) then return end
         if Bridge.standSquareOk ~= nil then
             local ok = false
-            pcall(function() ok = Bridge.standSquareOk(stand) == true end)
+            if standSq ~= nil then
+                pcall(function() ok = Bridge.standSquareOk(standSq) == true end)
+            end
             if not ok then return end
         end
         local key = sx .. ":" .. sy .. ":" .. sz
@@ -2171,11 +2231,11 @@ local function idleTargets(body, h)
     if S.forceRoam ~= true and not S.scanReady then return end
 
     if S.forceRoam then
+        S.forceRoam = false
         if on("roam") then
             local ok = startIdle("roam", body, h, now)
             if ok then return end
         end
-        S.forceRoam = false
     end
 
     local IDLE_ORDER = { "roam", "sit", "read", "exercise", "wash", "shower", "bath", "brush", "smoke" }
@@ -2645,12 +2705,14 @@ local function computeStatus(id, out)
             if not tabas then return no(tr("ChoreNoShower")) end
             local cd = sharedBathCooldownLeft()
             if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
+            if body ~= nil and showerTarget(body, h) == nil then return no(tr("ChoreNoShower")) end
         elseif id == "bath" then
             local tabas = false
             pcall(function() tabas = BridgeBath ~= nil and BridgeBath.active() == true end)
             if not tabas then return no(tr("ChoreNoBath")) end
             local cd = sharedBathCooldownLeft()
             if cd > 0 then return no(tr("ChoreCooldown", string.format("%.1f", cd))) end
+            if body ~= nil and bathTarget(body, h) == nil then return no(tr("ChoreNoBath")) end
         elseif id == "exercise" then
             local cd = 0
             pcall(function() cd = BridgeExercise.cooldownLeft(rec) end)
@@ -2912,6 +2974,11 @@ function BridgeChores.debugRescan(scope)
     BridgeChores.invalidate()
     S.homeKey = keepHome
     S.seatKey, S.seatList = nil, nil
+    S.seatReady = false
+    S.seatChunks = {}
+    S.anchorChunks = {}
+    S.seatDirty = {}
+    S.seatNextRefresh = 0
     S.showerKey, S.showerObj, S.showerSq = nil, nil, nil
     S.bathKey, S.bathObj, S.bathTub, S.bathSq, S.bathFacing = nil, nil, nil, nil, nil
     log("debug rescan all")
@@ -3001,7 +3068,7 @@ function BridgeChores.debugForce(id, index)
     if row ~= nil and row.idle == true then
         if id ~= "roam" then S.forceRoam = false end
             ok, res = startIdle(id, body, h, now, true)
-            if id == "roam" then S.forceRoam = ok == true end
+            if id == "roam" then S.forceRoam = false end
             if ok == true then
                 S.manualHoldUntil = (Bridge.time or 0) + MANUAL_HOLD_TIME
                 log(string.format("manual hold %s %.2fh until %.0f", tostring(id),
