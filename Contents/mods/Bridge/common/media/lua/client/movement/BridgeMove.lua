@@ -2725,6 +2725,9 @@ local function stepAside(body, F, A, d)
     BridgeMove.applyAnimVars(body)
     BridgeMove.steering = true
     BridgeMove.followWs = 1.0
+    -- Release the standing anchor, or the hold-pos pin drags her back to the
+    -- tile she just left as soon as the aside ends.
+    Bridge.holdPos = nil
     BridgeMove.followBump(body, "Walk")
     if BridgeMove.bumpMove == "face" then
         BridgeMove.turnToward(body, A.x, A.y, 180)

@@ -1694,6 +1694,7 @@
     "IGUI_NotAlone_OptLootMenu": "Plünder-/Lager-/Geschenkmenü anzeigen",
     "IGUI_NotAlone_OptLootMenuTip": "Zeigt Plünder-, Einlagerungs-, Anzieh- und Geschenkoptionen des Begleiters in Rechtsklick-Menüs an.",
     "IGUI_NotAlone_Say_HomeSet": "Dann ist das wohl unser Zuhause.",
+    "IGUI_NotAlone_Say_HomeMode": "Ich halte hier die Stellung.",
     "IGUI_NotAlone_HomeMode": "Auf das Haus aufpassen",
     "IGUI_NotAlone_HomeModeNoHome": "Lege zuerst ein Zuhause fest.",
     "IGUI_NotAlone_HomeModeOutside": "Auf das Haus aufpassen geht nur innerhalb der Heimatzone.",

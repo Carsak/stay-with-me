@@ -227,6 +227,18 @@ function BridgeChores.noteManualStop(kind)
     S.nextDecisionAt = now + DECISION_GAP
     S.nextIdleAt = now + IDLE_GAP
     if id == "roam" then S.forceRoam = false end
+    -- A cancel before the fixture was ever used should not cost a cooldown.
+    -- Only a manual stop after the body actually got in counts as a real stop.
+    local used = true
+    if id == "shower" or id == "bath" then
+        used = BridgeTask ~= nil and BridgeTask.cancelUsed == true
+    end
+    if not used then
+        S.cooldown[id] = nil
+        S.retry[id] = nowHrs + ABORT_RETRY_HOURS
+        log("manual stop before use, retry " .. tostring(id) .. " " .. tostring(ABORT_RETRY_HOURS) .. "h")
+        return
+    end
     if id == "shower" and BridgeShower ~= nil and type(BridgeShower.setCooldown) == "function" then
         pcall(BridgeShower.setCooldown, Bridge.store, MANUAL_STOP_HOURS)
     elseif id == "bath" and BridgeShower ~= nil and type(BridgeShower.setBathCooldown) == "function" then

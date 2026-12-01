@@ -3354,6 +3354,7 @@
     "IGUI_NotAlone_Say_JobEmptyDone": "Всё, вылито.",
     "IGUI_NotAlone_Say_JobEmptyNothing": "Мне выливать нечего.",
     "IGUI_NotAlone_Say_HomeSet": "Значит, это дом.",
+    "IGUI_NotAlone_Say_HomeMode": "Присмотрю за домом.",
     "IGUI_NotAlone_HomeMode": "Присматривать за домом",
     "IGUI_NotAlone_HomeModeNoHome": "Сначала назначь дом.",
     "IGUI_NotAlone_HomeModeOutside": "Чтобы присматривать за домом, она должна быть внутри зоны дома.",

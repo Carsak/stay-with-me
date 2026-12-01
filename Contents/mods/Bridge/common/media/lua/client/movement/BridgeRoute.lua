@@ -19,6 +19,7 @@ local COMING_COS = 0.5
 
 local SLOW = { RED = 1.15, FRAMES = 45, GO = 0.45 }
 local ASIDE = { AHEAD = 1.0, PUSH = 10, PATH = 0.55, STEP = 0.5, MAX = 45, QUIET = 45 }
+local CLIMB = { CLEAR = 1.6, STEP = 1.0 }
 local DOORWAY = { STOP = 1.0, ROOM = 1.2, CLEAR = 0.3 }
 local NAV = { STALL_TICKS = 90, STALL_MOVE = 0.3, PATH_FAIL_LIMIT = 2, DETOUR_TICKS = 150,
     DETOUR_STEP = 1.6, OPENING_GIVE_UP = 360, FOLLOW_HOLD = 120 }
@@ -390,10 +391,10 @@ function BridgeRoute.reset()
         pcall(function() BridgeMove.stopPath(Bridge.body) end)
     else
         BridgeMove.goal = nil
-        BridgeMove.pathResult = "none"
         BridgeMove.pathing = false
         BridgeMove.wasWalking = false
     end
+    BridgeMove.pathResult = "none"
     BridgeMove.lastFailed = nil
     BridgeMove.lastFailedAt = nil
     if BridgeTask ~= nil then
@@ -2252,6 +2253,18 @@ function BridgeRoute.openingWay(body, gx, gy, gz)
       return nx, ny, bz
   end
 
+-- True for any nav kind that is heading at the player. The aside/back/push
+-- responses used to require kind == "player", which is exactly the case where
+-- she has a clear line to him; with a window or fence between them the kind is
+-- "trail" and every response was skipped.
+local function pursuingKind(kind)
+    if kind == nil then return false end
+    local k = tostring(kind)
+    if k:sub(-7) == "-narrow" then k = k:sub(1, -8) end
+    return k == "player" or k == "rope" or k == "trail"
+        or k == "stuck-path" or k:sub(1, 4) == "path"
+end
+
 function BridgeRoute.followPolicy(body)
     local red = BridgeData.owner()
     if red == nil or Bridge.target ~= nil then
@@ -2539,6 +2552,34 @@ function BridgeRoute.followPolicy(body)
         fx, fy, pushing = BridgeMove.redVx or 0, BridgeMove.redVy or 0, true
     end
 
+    -- The player is climbing the barrier between them. Velocity is unreliable
+    -- during the animation, so clear the tile he is landing on instead.
+    local climbing = false
+    if Bridge.barrierClimb ~= nil then
+        pcall(function() climbing = Bridge.barrierClimb(red) == true end)
+    end
+    if climbing and sameFloor and d <= CLIMB.CLEAR and F.cross == nil
+            and Bridge.time > (F.asideQuiet or 0) then
+        local nx, ny = bx - red:getX(), by - red:getY()
+        local nl = math.sqrt(nx * nx + ny * ny)
+        if nl > 0.01 then
+            nx, ny = nx / nl, ny / nl
+            local tries = { { bx + nx * CLIMB.STEP, by + ny * CLIMB.STEP, "away" },
+                            { bx - ny * CLIMB.STEP, by + nx * CLIMB.STEP, "side" },
+                            { bx + ny * CLIMB.STEP, by - nx * CLIMB.STEP, "other side" } }
+            for _, t in ipairs(tries) do
+                if BridgeMove.lineClear(body, t[1], t[2], tz) then
+                    F.asideTo = { x = t[1], y = t[2], untilT = Bridge.time + ASIDE.MAX }
+                    F.cross = nil
+                    if Bridge.verbose then
+                        log(sformat("aside %s: player climbing, %.2f from him", t[3], d))
+                    end
+                    return BridgeMove.stepAside(body, F, F.asideTo, d)
+                end
+            end
+        end
+    end
+
     local coming = false
     if pushing and d > 0.01 then
         local vl = math.sqrt(fx * fx + fy * fy)
@@ -2560,7 +2601,7 @@ function BridgeRoute.followPolicy(body)
         elseif BridgeMove.backTick(body, F, red) then
             return true
         end
-    elseif backOk and pushing and coming and kind == "player" and d <= ASIDE.AHEAD + ASIDE.PATH then
+    elseif backOk and pushing and coming and pursuingKind(kind) and d <= ASIDE.AHEAD + ASIDE.PATH then
         local line = nil
         if running then
             line = BridgeMove.onRunLine(bx, by, red:getX(), red:getY(), fx, fy)
@@ -2572,7 +2613,7 @@ function BridgeRoute.followPolicy(body)
         end
     end
 
-    if running and kind == "player" and sameFloor and F.asideTo == nil and Bridge.time > (F.asideQuiet or 0) then
+    if running and pursuingKind(kind) and sameFloor and F.asideTo == nil and Bridge.time > (F.asideQuiet or 0) then
         local ra, rs, rux, ruy = BridgeMove.onRunLine(bx, by, red:getX(), red:getY(), fx, fy)
         if ra ~= nil and ra > 0 then
             local nx, ny = -ruy, rux
@@ -2592,7 +2633,7 @@ function BridgeRoute.followPolicy(body)
         end
     end
 
-    local canPush = pushing and kind == "player" and sameFloor and d < ASIDE.AHEAD + ASIDE.PATH and F.cross == nil
+    local canPush = pushing and pursuingKind(kind) and sameFloor and d < ASIDE.AHEAD + ASIDE.PATH and F.cross == nil
     local ahead, side, ux, uy = nil, nil, nil, nil
     if canPush then ahead, side, ux, uy = BridgeMove.onHisPath(bx, by, red:getX(), red:getY(), fx, fy) end
 
@@ -2606,7 +2647,7 @@ function BridgeRoute.followPolicy(body)
         local why
         if ahead ~= nil then why = "pushing"
         elseif not pushing then why = "not pressing"
-        elseif kind ~= "player" then why = "no line to him (" .. tostring(kind) .. ")"
+        elseif not pursuingKind(kind) then why = "no line to him (" .. tostring(kind) .. ")"
         elseif F.cross ~= nil then why = "crossing"
         elseif not sameFloor then why = "other floor"
         else

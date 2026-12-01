@@ -9904,6 +9904,24 @@ function Bridge.onStairs(square)
     return on
 end
 
+-- True while the player is climbing through a window or over a fence. Unlike
+-- Bridge.climbSignal (rope/ladder only) this covers the barrier climbs that
+-- leave her standing on the far tile.
+function Bridge.barrierClimb(red)
+    if red == nil then return false end
+    local on = false
+    pcall(function()
+        local asn = tostring(red:getActionStateName())
+        if asn == "climbwindow" or asn == "climbfence" then on = true end
+    end)
+    if on then return true end
+    pcall(function()
+        local bump = tostring(red:getBumpType())
+        if bump == "ClimbWindow" or bump == "ClimbFenceEnd" or bump == "ClimbFenceTall" then on = true end
+    end)
+    return on
+end
+
 function Bridge.floorPullTick(red)
     red = red or BridgeData.owner()
     if red == nil then

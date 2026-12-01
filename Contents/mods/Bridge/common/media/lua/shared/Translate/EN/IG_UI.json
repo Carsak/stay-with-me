@@ -2072,6 +2072,7 @@
     "IGUI_NotAlone_OptLootMenu": "Show loot / storage / gift menu options",
     "IGUI_NotAlone_OptLootMenuTip": "Shows the companion's loot, storage deposit, wear, and gift options in right-click menus.",
     "IGUI_NotAlone_Say_HomeSet": "This is home, then.",
+    "IGUI_NotAlone_Say_HomeMode": "I'll keep an eye on the place.",
     "IGUI_NotAlone_HomeMode": "Mind the house",
     "IGUI_NotAlone_HomeModeNoHome": "Set a home first.",
     "IGUI_NotAlone_HomeModeOutside": "She must be inside the home zone to mind the house.",

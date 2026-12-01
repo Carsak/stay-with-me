@@ -4692,6 +4692,8 @@ function BridgeTask.cancel(reason)
     local ckind = BridgeTask.kind
     local cid = BridgeTask.jobId
     local def = ckind ~= nil and BridgeTask.kinds[ckind] or nil
+    local usedPhase = BridgeTask.showerPhase or BridgeTask.bathPhase
+    BridgeTask.cancelUsed = usedPhase ~= nil and usedPhase ~= "approach"
     if def ~= nil and def.leave ~= nil then pcall(def.leave, body) end
     if BridgeChores ~= nil then
         if (reason == "menu" or reason == "command")

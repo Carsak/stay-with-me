@@ -1934,6 +1934,7 @@
     "IGUI_NotAlone_OptLootMenu": "Mostra le opzioni di saccheggio / deposito / regalo",
     "IGUI_NotAlone_OptLootMenuTip": "Mostra nei menu del tasto destro le opzioni per saccheggiare, depositare oggetti nei contenitori, equipaggiare indumenti e regalare oggetti al compagno.",
     "IGUI_NotAlone_Say_HomeSet": "Allora questa è casa nostra.",
+    "IGUI_NotAlone_Say_HomeMode": "Tengo d'occhio io il posto.",
     "IGUI_NotAlone_HomeMode": "Bada alla casa",
     "IGUI_NotAlone_HomeModeNoHome": "Prima imposta una casa.",
     "IGUI_NotAlone_HomeModeOutside": "Per badare alla casa deve trovarsi nell'area della base.",

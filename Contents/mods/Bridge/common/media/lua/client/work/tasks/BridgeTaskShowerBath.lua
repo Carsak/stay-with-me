@@ -119,7 +119,7 @@ local function showerFreeSquare(t, body)
                     local sq = cell:getGridSquare(t.x + dx, t.y + dy, t.z)
                     if sq ~= nil then
                         local free = false
-                        pcall(function() free = sq:isFree(false) == true end)
+                        pcall(function() free = Bridge.standSquareOk(sq) == true end)
                         if free then
                             local score = math.abs(bx - (t.x + dx)) + math.abs(by - (t.y + dy))
                             if bestScore == nil or score < bestScore then
@@ -132,6 +132,40 @@ local function showerFreeSquare(t, body)
         end
     end)
     return best
+end
+
+-- Resolve a walkable floor square beside a fixture (tub/shower), never the
+-- fixture tile itself. BridgeDoors.standNear can return the fixture square as a
+-- last resort; that square is perimeter-blocked for PathFindBehavior2, so it is
+-- rejected here and the scan falls back to showerFreeSquare.
+local function fixtureStand(t, body)
+    if t == nil then return nil end
+    local tsq = nil
+    pcall(function() tsq = getCell():getGridSquare(t.x, t.y, t.z) end)
+    if tsq == nil then return nil end
+    local from = nil
+    pcall(function() from = body:getCurrentSquare() end)
+    local function ok(sq)
+        if sq == nil then return false end
+        if sq:getX() == t.x and sq:getY() == t.y and sq:getZ() == t.z then return false end
+        local yes = false
+        pcall(function() yes = Bridge.standSquareOk(sq, from) == true end)
+        return yes
+    end
+    local stand = nil
+    pcall(function()
+        if BridgeDoors ~= nil and type(BridgeDoors.standNear) == "function" then
+            stand = BridgeDoors.standNear(tsq, body)
+        end
+    end)
+    if ok(stand) then return { x = stand:getX(), y = stand:getY(), z = stand:getZ() } end
+    local free = showerFreeSquare(t, body)
+    if free ~= nil then
+        local sq = nil
+        pcall(function() sq = getCell():getGridSquare(free.x, free.y, free.z) end)
+        if ok(sq) then return free end
+    end
+    return nil
 end
 
 function BridgeTask.showerDurationHours()
@@ -242,6 +276,14 @@ function BridgeTask.kinds.shower.update(body)
             U.log("shower: outfit snapshot failed, not undressing")
             return BridgeTask.finish()
         end
+        BridgeTask.showerStand = fixtureStand(BridgeTask.showerSq, body)
+        if BridgeTask.showerStand ~= nil then
+            U.log(string.format("shower: stand square %d,%d for fixture %d,%d",
+                BridgeTask.showerStand.x, BridgeTask.showerStand.y,
+                BridgeTask.showerSq.x, BridgeTask.showerSq.y))
+        else
+            U.log("shower: no stand square beside the fixture")
+        end
         BridgeTask.showerPhase = "approach"
         BridgeTask.showerSince = Bridge.time
         BridgeTask.showerSeen = false
@@ -251,17 +293,19 @@ function BridgeTask.kinds.shower.update(body)
     end
 
     if phase == "approach" then
-        local t = BridgeTask.showerSq
+        local t = BridgeTask.showerStand or BridgeTask.showerSq
         if t == nil then return BridgeTask.finish() end
         local res = BridgeTask.walkTo(body, t, BridgeTask.STOP_DIST, false, true)
-        local onTile, beside = false, false
+        local onTile, beside, clear = false, false, false
         pcall(function()
             onTile = math.floor(body:getX()) == t.x and math.floor(body:getY()) == t.y
             local dx, dy = body:getX() - (t.x + 0.5), body:getY() - (t.y + 0.5)
             beside = (dx * dx + dy * dy) <= (APPROACH_LEEWAY * APPROACH_LEEWAY)
+            local sq = getCell():getGridSquare(t.x, t.y, t.z)
+            clear = BridgeTask.adjacentClear(body, sq) == true
         end)
         local stalled = (Bridge.time - (BridgeTask.showerSince or Bridge.time)) > (45 * K.SECOND)
-        if res == "arrived" or onTile or beside then
+        if (res == "arrived" or onTile or beside) and clear then
             pcall(function() BridgeMove.stopPath(body) end)
             Bridge.target = nil
             showerFace(body)
@@ -315,9 +359,12 @@ function BridgeTask.kinds.shower.update(body)
         BridgeTask.showerReturn = { x = math.floor(body:getX()), y = math.floor(body:getY()), z = math.floor(body:getZ()) }
         pcall(function() BridgeMove.stopPath(body) end)
         Bridge.target = nil
+        -- Stand beside the fixture, never inside it. The water emitter stays on
+        -- showerWaterSq; only the body position moves to the stand square.
+        -- A walk-in stall is entered normally, so it keeps the fixture tile.
         local snap = t
-        if BridgeTask.showerWalkIn ~= true and BridgeTask.showerWaterSq ~= nil then
-            snap = BridgeTask.showerWaterSq
+        if BridgeTask.showerWalkIn ~= true then
+            snap = BridgeTask.showerStand or t
         end
         local tile = nil
         pcall(function() tile = getCell():getGridSquare(snap.x, snap.y, snap.z) end)
@@ -789,17 +836,11 @@ function BridgeTask.kinds.bath.update(body)
         BridgeTask.bathTubSq = { x = t.x, y = t.y, z = t.z }
         BridgeTask.bathWaterSq = BridgeTask.bathWaterSq or BridgeTask.bathTubSq
         if BridgeTask.bathStandX == nil then
-            local stand = nil
-            pcall(function()
-                local tsq = getCell():getGridSquare(math.floor(t.x), math.floor(t.y), math.floor(t.z))
-                if tsq ~= nil and BridgeDoors ~= nil and type(BridgeDoors.standNear) == "function" then
-                    stand = BridgeDoors.standNear(tsq, body)
-                end
-            end)
+            local stand = fixtureStand(t, body)
             if stand ~= nil then
-                BridgeTask.bathStandX = stand:getX()
-                BridgeTask.bathStandY = stand:getY()
-                BridgeTask.bathStandZ = stand:getZ()
+                BridgeTask.bathStandX = stand.x
+                BridgeTask.bathStandY = stand.y
+                BridgeTask.bathStandZ = stand.z
                 U.log(string.format("bath: stand square %s,%s for tub %s,%s",
                     tostring(BridgeTask.bathStandX), tostring(BridgeTask.bathStandY),
                     tostring(t.x), tostring(t.y)))
@@ -843,6 +884,8 @@ function BridgeTask.kinds.bath.update(body)
         if BridgeTask.bathStandX ~= nil then
             walkTo = { x = BridgeTask.bathStandX, y = BridgeTask.bathStandY, z = BridgeTask.bathStandZ }
         end
+        -- walkTo is already a validated stand square beside the tub, so
+        -- onTarget=true targets it directly instead of re-resolving a spot.
         local res = BridgeTask.walkTo(body, walkTo, BridgeTask.STOP_DIST, false, true)
         local onTile, beside, clear = false, false, false
         pcall(function()
@@ -853,9 +896,10 @@ function BridgeTask.kinds.bath.update(body)
             clear = BridgeTask.adjacentClear(body, sq) == true
         end)
         local stalled = (Bridge.time - (BridgeTask.bathSince or Bridge.time)) > (45 * K.SECOND)
-        if (res == "arrived" or beside) and clear then
+        if (res == "arrived" or onTile or beside) and clear then
             pcall(function() BridgeMove.stopPath(body) end)
             Bridge.target = nil
+            BridgeTask.bathReturn = { x = math.floor(body:getX()), y = math.floor(body:getY()), z = math.floor(body:getZ()) }
             BridgeTask.bathPhase = "fill"
             BridgeTask.bathSince = Bridge.time
             BridgeTask.bathSeen = false
@@ -927,13 +971,27 @@ function BridgeTask.kinds.bath.update(body)
                 return BridgeTask.finish()
             end
             BridgeTask.bathWaterUsed = got
-            pcall(function() BridgeShower.strip(body) end)
-            BridgeTask.bathPhase = "wait"
+            BridgeTask.bathPhase = "undress"
             BridgeTask.bathSince = Bridge.time
             BridgeTask.bathSeen = false
-            BridgeTask.info = "bath: undressed"
-            U.log("bath: filled, undressed")
+            BridgeTask.info = "bath: undressing"
+            U.log("bath: filled, undressing beside the tub")
         end
+        return true
+    end
+
+    if phase == "undress" then
+        local elapsed = (Bridge.time - (BridgeTask.bathSince or Bridge.time)) * U.ffMult()
+        if elapsed < (BridgeTask.BATH_UNDRESS_WAIT or 1) * K.SECOND then
+            BridgeTask.info = "bath: undressing"
+            return true
+        end
+        pcall(function() BridgeShower.strip(body) end)
+        BridgeTask.bathPhase = "wait"
+        BridgeTask.bathSince = Bridge.time
+        BridgeTask.bathSeen = false
+        BridgeTask.info = "bath: undressed"
+        U.log("bath: undressed beside the tub")
         return true
     end
 
@@ -1105,7 +1163,17 @@ function BridgeTask.kinds.bath.update(body)
             else
                 to = showerFreeSquare(BridgeTask.bathTubSq, body)
             end
+            local safe = false
             if to ~= nil then
+                local sq = nil
+                pcall(function() sq = getCell():getGridSquare(to.x, to.y, to.z) end)
+                pcall(function() safe = Bridge.standSquareOk(sq, body:getCurrentSquare()) == true end)
+            end
+            if not safe then
+                to = showerFreeSquare(BridgeTask.bathTubSq, body)
+                safe = to ~= nil
+            end
+            if safe and to ~= nil then
                 bathSnap(body, to.x + 0.5, to.y + 0.5, to.z)
                 Bridge.holdPos = { to.x + 0.5, to.y + 0.5, to.z }
             end
@@ -1173,7 +1241,17 @@ function BridgeTask.kinds.bath.leave(body)
     if to == nil and body ~= nil then
         to = showerFreeSquare(BridgeTask.bathTubSq, body)
     end
+    local safe = false
     if to ~= nil and body ~= nil then
+        local sq = nil
+        pcall(function() sq = getCell():getGridSquare(to.x, to.y, to.z) end)
+        pcall(function() safe = Bridge.standSquareOk(sq, body:getCurrentSquare()) == true end)
+    end
+    if not safe and body ~= nil then
+        to = showerFreeSquare(BridgeTask.bathTubSq, body)
+        safe = to ~= nil
+    end
+    if safe and to ~= nil and body ~= nil then
         pcall(function() bathSnap(body, to.x + 0.5, to.y + 0.5, to.z) end)
         Bridge.holdPos = { to.x + 0.5, to.y + 0.5, to.z }
     end

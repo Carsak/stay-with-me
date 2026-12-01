@@ -1851,6 +1851,7 @@
     "IGUI_NotAlone_OptLootMenu": "Mostrar opções de menu de saque/armazenamento/presente",
     "IGUI_NotAlone_OptLootMenuTip": "Mostra as opções de saque, depósito de armazenamento, desgaste e presentes do companheiro nos menus do botão direito.",
     "IGUI_NotAlone_Say_HomeSet": "Esta é a nossa casa, então.",
+    "IGUI_NotAlone_Say_HomeMode": "Vou ficar de olho por aqui.",
     "IGUI_NotAlone_HomeMode": "Cuidar da casa",
     "IGUI_NotAlone_HomeModeNoHome": "Defina uma casa primeiro.",
     "IGUI_NotAlone_HomeModeOutside": "Para cuidar da casa, é preciso estar dentro da área dela.",

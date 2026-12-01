@@ -1871,6 +1871,7 @@
     "IGUI_NotAlone_OptLootMenu": "Afficher les options de fouille / rangement / cadeau",
     "IGUI_NotAlone_OptLootMenuTip": "Affiche dans les menus clic droit les options de fouille, de rangement, d'habillement et de cadeau du compagnon.",
     "IGUI_NotAlone_Say_HomeSet": "Ce sera notre foyer, alors.",
+    "IGUI_NotAlone_Say_HomeMode": "Je garde un œil sur la maison.",
     "IGUI_NotAlone_HomeMode": "Garder la maison",
     "IGUI_NotAlone_HomeModeNoHome": "Définis d'abord une maison.",
     "IGUI_NotAlone_HomeModeOutside": "Pour garder la maison, il faut être dans sa zone.",

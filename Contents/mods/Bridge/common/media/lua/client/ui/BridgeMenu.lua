@@ -424,7 +424,7 @@ function BridgeMenu.onHome()
     if res == "no home" then
         Bridge.speakText(tr("HomeNone"))
     else
-        Bridge.speak("HomeSet")
+        Bridge.speak("HomeMode")
     end
 end
 

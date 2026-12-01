@@ -1836,6 +1836,7 @@
     "IGUI_NotAlone_OptLootMenu": "Mostrar opciones de saqueo / almacenamiento / regalo",
     "IGUI_NotAlone_OptLootMenuTip": "Muestra las opciones de saqueo, depósito en el almacenamiento, ropa y regalos en el menú contextual del acompañante.",
     "IGUI_NotAlone_Say_HomeSet": "Entonces, este es nuestro hogar.",
+    "IGUI_NotAlone_Say_HomeMode": "Me quedaré vigilando el lugar.",
     "IGUI_NotAlone_HomeMode": "Cuidar la casa",
     "IGUI_NotAlone_HomeModeNoHome": "Primero fija una casa.",
     "IGUI_NotAlone_HomeModeOutside": "Para cuidar la casa, debe estar dentro de su zona.",
