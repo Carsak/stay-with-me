@@ -701,8 +701,12 @@ function BridgeRoute.stuckTick(body)
                 BridgeMove.pathing = false
                 BridgeMove.unPathfindUntil = 0
             elseif wasPathing then
-                BridgeMove.steerMode = true
-                BridgeMove.steering = true
+                if Bridge.follow then
+                    BridgeMove.steerMode = true
+                    BridgeMove.steering = true
+                else
+                    BridgeMove.steering = false
+                end
                 BridgeMove.pathing = false
                 BridgeMove.unPathfindUntil = 0
             end
@@ -3238,7 +3242,8 @@ function BridgeRoute.request(spec)
     local owner = spec.owner or "job"
     local state = BridgeRoute.state
     local switched = false
-    if state.owner ~= owner or not sameTarget(state.target, target) then
+    if state.owner ~= owner or not sameTarget(state.target, target)
+            or state.status == "unreachable" then
         BridgeRoute.reset()
         state = BridgeRoute.state
         state.owner = owner
@@ -4254,10 +4259,15 @@ function BridgeRoute.step(body)
     BridgeRoute.stuckTick(body)
 
     if not Bridge.follow and state.owner ~= "legacy" and state.spec ~= nil then
-        local st = BridgeRoute.jobPolicy(body, state.spec)
+        local st, why = BridgeRoute.jobPolicy(body, state.spec)
         if st ~= "walking" then
+            state.status = st
+            if st == "unreachable" then
+                state.reason = why or state.reason
+                pcall(function() BridgeMove.stopPath(body) end)
+            end
             BridgeRoute.lastStatus = st
-            return st
+            return st, why
         end
     end
 
