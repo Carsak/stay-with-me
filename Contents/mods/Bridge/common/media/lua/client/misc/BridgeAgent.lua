@@ -71,6 +71,7 @@ BridgeAgent.USAGE = {
     places = "places",
     rel = "rel",
     gift = "gift",
+    knockdown = "knockdown",
 }
 
 local HANDLED = { help = true, waitfor = true, shot = true, profile = true, give = true, wear = true }
@@ -302,9 +303,14 @@ end
 local function zombiesNear(p)
     local n = 0
     pcall(function()
-        local list = getCell():getZombieList()
         local px, py, pz = p:getX(), p:getY(), math.floor(p:getZ())
         local r2 = BridgeAgent.ZOMBIE_RADIUS * BridgeAgent.ZOMBIE_RADIUS
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(px, py, BridgeAgent.ZOMBIE_RADIUS + 0.01, { z = pz, zTol = 1, tag = "agent.threat" })
+        end
+        if list == nil then list = getCell():getZombieList() end
+        if list == nil then return end
         for i = 0, list:size() - 1 do
             local z = list:get(i)
             if z ~= nil and z ~= Bridge.body and math.floor(z:getZ()) == pz then

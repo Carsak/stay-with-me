@@ -11,6 +11,9 @@ S.SWEEP_TICKS = 18000
 S.IS_CACHE_TICKS = 60
 S.SWEEP_CACHE_TICKS = 240
 S.ENABLED_CACHE_TICKS = 30
+S.KEY_NAME = "Companion Seat Puppet"
+S.KEY_SECTION = "[Companion]"
+S.DEFAULT_KEY = (Keyboard and Keyboard.KEY_F7) or 0
 
 S.p = nil
 S.voiceTicks = 0
@@ -51,7 +54,7 @@ local function store(create)
     local st = md.seatPuppet
     if type(st) ~= "table" then
         if create ~= true then return nil end
-        st = { off = {}, ids = {} }
+        st = { off = {}, ids = {}, on = false }
         md.seatPuppet = st
         return st
     end
@@ -89,14 +92,26 @@ function S.enabled()
     local now = (Bridge ~= nil and Bridge.time) or 0
     local c = S.enabledCache
     if c ~= nil and now - c.tick < S.ENABLED_CACHE_TICKS then return c.value end
-    if BridgeData == nil or type(BridgeData.sandboxFlag) ~= "function" then
-        S.enabledCache = { tick = now, value = false }
-        return false
-    end
-    local ok, v = pcall(BridgeData.sandboxFlag, "CarSeatPuppet", false)
-    local value = ok and v == true
+    local st = store(false)
+    local value = st ~= nil and st.on == true
     S.enabledCache = { tick = now, value = value }
     return value
+end
+
+function S.toggle()
+    if Bridge ~= nil and Bridge.mp then return false end
+    local st = store(true)
+    if st == nil then return false end
+    st.on = not st.on
+    S.enabledCache = nil
+    if st.on then
+        if BridgeCar ~= nil and BridgeCar.state == "inside" and BridgeCar.car ~= nil then
+            S.show(BridgeCar.car)
+        end
+    elseif S.p ~= nil then
+        S.hide("toggle")
+    end
+    return st.on == true
 end
 
 function S.is(z)
@@ -800,6 +815,61 @@ function S.offsetLines()
     return out
 end
 
+function S.installKeybind()
+    if S.keybindDone then return end
+    if type(keyBinding) ~= "table" then return end
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_NAME then
+            S.keybindDone = true
+            return
+        end
+    end
+    local hasSection = false
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_SECTION then hasSection = true break end
+    end
+    if not hasSection then table.insert(keyBinding, { value = S.KEY_SECTION }) end
+    local key = (Keyboard and Keyboard.KEY_F7) or S.DEFAULT_KEY
+    table.insert(keyBinding, { value = S.KEY_NAME, key = key })
+    S.keybindDone = true
+    log("keybind registered")
+end
+
+function S.applyKeybind()
+    if type(keyBinding) ~= "table" then return false end
+    local index = nil
+    if SandboxVars ~= nil and SandboxVars.StayWithMe ~= nil then
+        index = tonumber(SandboxVars.StayWithMe.SeatPuppetKey)
+    end
+    local code = nil
+    if index ~= nil and BridgeRadial ~= nil and type(BridgeRadial.sandboxKeyCode) == "function" then
+        code = BridgeRadial.sandboxKeyCode(index)
+    end
+    if type(code) ~= "number" then code = (Keyboard and Keyboard.KEY_F7) or S.DEFAULT_KEY end
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_NAME then
+            bind.key = code
+            break
+        end
+    end
+    if MainOptions ~= nil and type(MainOptions.keys) == "table" then
+        for _, bind in ipairs(MainOptions.keys) do
+            if type(bind) == "table" and bind.value == S.KEY_NAME then bind.key = code end
+        end
+    end
+    pcall(function() getCore():addKeyBinding(S.KEY_NAME, code, 0, false, false, false) end)
+    return true
+end
+
+function S.onKeyPressed(key)
+    if Bridge ~= nil and Bridge.mp then return end
+    if getSpecificPlayer(0) == nil then return end
+    if MainScreen == nil or MainScreen.instance == nil or not MainScreen.instance.inGame then return end
+    local hit = false
+    pcall(function() hit = getCore():isKey(S.KEY_NAME, key) == true end)
+    if hit then S.toggle() end
+end
+
 local function installMutants()
     local m = nil
     pcall(function() m = PZTheMutants end)
@@ -852,6 +922,8 @@ Events.OnGameStart.Add(function()
         end
     end
     installMutants()
+    S.installKeybind()
+    S.applyKeybind()
 end)
 
 Events.OnSave.Add(function() S.hide("save") end)
@@ -903,3 +975,8 @@ Events.OnZombieUpdate.Add(function(z)
     S.sweepQueue[z] = id
     S.sweepCache[z] = { tick = now, value = true }
 end)
+
+S.installKeybind()
+if Events ~= nil and Events.OnKeyStartPressed ~= nil then
+    Events.OnKeyStartPressed.Add(S.onKeyPressed)
+end

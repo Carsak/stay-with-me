@@ -117,6 +117,9 @@ function BridgeChoresList:new(x, y, width, height, font)
     o.font = font or UIFont.Small
     o.fontHgt = getTextManager():getFontHeight(o.font)
     o.itemheight = math.max(o.fontHgt + ROW_PAD * 2, 20)
+    o.runLabel = tr("ChoreDebugRun")
+    o.runLabelW = 0
+    pcall(function() o.runLabelW = getTextManager():MeasureStringX(o.font, o.runLabel) end)
     return o
 end
 
@@ -132,22 +135,19 @@ function BridgeChoresList:doDrawItem(y, item, alt)
     if item.on then self:drawRect(8, by + 2, box - 4, box - 4, 1, 0.72, 0.86, 0.62) end
     local textX = 6 + box + 8
     local runX = self:runZone()
-    local status = tostring(item.status or "")
-    local statusW = 0
-    if status ~= "" then pcall(function() statusW = getTextManager():MeasureStringX(self.font, status) end) end
+    local status = item.status or ""
+    local statusW = item.statusW or 0
     local statusX = runX - statusW - 6
     if statusX < textX then statusX = textX end
-    local label = fitText(self.font, item.text or "", statusX - textX - 6)
+    local label = item.labelFitted or item.text or ""
     self:drawText(label, textX, y + (item.height - self.fontHgt) / 2, 1, 1, 1, 1, self.font)
     if status ~= "" then
         self:drawText(status, statusX, y + (item.height - self.fontHgt) / 2, 0.82, 0.82, 0.72, 1, self.font)
     end
-    local enabled = self:runEnabled(item)
-    if enabled then
+    if item.runEnabled then
         self:drawRectBorder(runX, by - 1, RUN_W, box + 2, 1, 0.55, 0.55, 0.55)
-        local run = tr("ChoreDebugRun")
-        local rw = 0
-        pcall(function() rw = getTextManager():MeasureStringX(self.font, run) end)
+        local run = self.runLabel or "Run"
+        local rw = self.runLabelW or 0
         self:drawText(run, runX + (RUN_W - rw) / 2, y + (item.height - self.fontHgt) / 2, 0.85, 0.9, 0.75, 1, self.font)
     end
     return y + item.height
@@ -164,6 +164,20 @@ function BridgeChoresList:runEnabled(item)
         return ok
     end
     return false
+end
+
+function BridgeChoresList:cacheItem(item)
+    if item == nil then return end
+    local status = tostring(item.status or "")
+    item.status = status
+    local statusW = 0
+    if status ~= "" then pcall(function() statusW = getTextManager():MeasureStringX(self.font, status) end) end
+    item.statusW = statusW
+    local textX = 6 + self.fontHgt + 8
+    local statusX = self:runZone() - statusW - 6
+    if statusX < textX then statusX = textX end
+    item.labelFitted = fitText(self.font, item.text or "", statusX - textX - 6)
+    item.runEnabled = self:runEnabled(item)
 end
 
 function BridgeChoresList:onMouseDown(x, y)
@@ -184,6 +198,7 @@ function BridgeChoresList:onMouseDown(x, y)
         if BridgeChores ~= nil and type(BridgeChores.status) == "function" then
             item.status = BridgeChores.status(item.id)
         end
+        self:cacheItem(item)
         return
     end
     pcall(function() getSoundManager():playUISound("UIActivateButton") end)
@@ -192,13 +207,15 @@ function BridgeChoresList:onMouseDown(x, y)
     if BridgeChores ~= nil and type(BridgeChores.status) == "function" then
         item.status = BridgeChores.status(item.id)
     end
+    self:cacheItem(item)
 end
 
 function BridgeChoresTab:createChildren()
     ISPanel.createChildren(self)
     local font = bodyFont()
     self.font = font
-    self.rowH = math.max(getTextManager():getFontHeight(font) + ROW_PAD * 2, 20)
+    self.fontHgt = getTextManager():getFontHeight(font)
+    self.rowH = math.max(self.fontHgt + ROW_PAD * 2, 20)
     self.hint, self.hintH = hintLines(self.width)
     local n = BridgeData ~= nil and BridgeData.CHORE_IDS and #BridgeData.CHORE_IDS or 0
     local listH = math.min(n * self.rowH + 4, MAX_LIST_H)
@@ -342,24 +359,26 @@ function BridgeChoresTab:refresh()
         item.on = on
         item.status = status
         item.height = list.itemheight
+        list:cacheItem(item)
     end
     list.selected = 1
     if self.debugResult == nil then self.debugResult = tr("ChoreDebugHint") end
+    self:cacheDebug()
     self:refreshHours()
-    self.refreshAt = Bridge ~= nil and Bridge.tick or 0
+    self.refreshAt = Bridge ~= nil and Bridge.time or 0
 end
 
 function BridgeChoresTab:refreshStatuses()
+    self.refreshAt = Bridge ~= nil and Bridge.time or 0
     if self.list == nil or BridgeChores == nil or type(BridgeChores.status) ~= "function" then return end
     local rec = Bridge ~= nil and Bridge.store or nil
     for i = 1, #self.list.items do
         local item = self.list.items[i]
         item.status = BridgeChores.status(item.id)
         if BridgeData ~= nil then item.on = BridgeData.choreOn(rec, item.id) == true end
+        self.list:cacheItem(item)
     end
-    self:refreshHours()
     self:refreshButtons()
-    self.refreshAt = Bridge ~= nil and Bridge.tick or 0
 end
 
 function BridgeChoresTab:refreshButtons()
@@ -381,8 +400,14 @@ function BridgeChoresTab:refreshButtons()
     end
 end
 
+function BridgeChoresTab:cacheDebug()
+    local font = self.font or bodyFont()
+    self.debugFitted = fitText(font, self.debugResult or "", self.width - PAD * 2)
+end
+
 function BridgeChoresTab:setDebug(text)
     self.debugResult = tostring(text or "")
+    self:cacheDebug()
     self:refreshStatuses()
 end
 
@@ -413,7 +438,7 @@ end
 function BridgeChoresTab:prerender()
     ISPanel.prerender(self)
     if Bridge == nil then return end
-    if self.refreshAt == nil or (Bridge.tick - (self.refreshAt or 0)) >= 30 then
+    if self.refreshAt == nil or (Bridge.time - (self.refreshAt or 0)) >= 30 then
         self:refreshStatuses()
     end
 end
@@ -421,20 +446,21 @@ end
 function BridgeChoresTab:render()
     local y = PAD
     local font = self.font or bodyFont()
+    local fontHgt = self.fontHgt or getTextManager():getFontHeight(font)
     local lines = self.hint or {}
     for i = 1, #lines do
         self:drawText(tostring(lines[i]), PAD, y, 0.75, 0.75, 0.75, 1, font)
-        y = y + getTextManager():getFontHeight(font) + 2
+        y = y + fontHgt + 2
     end
     if self.debugY ~= nil then
-        self:drawText(fitText(font, self.debugResult or "", self.width - PAD * 2), PAD, self.debugY,
+        self:drawText(self.debugFitted or "", PAD, self.debugY,
             0.82, 0.86, 0.72, 1, font)
     end
     if self.hours ~= nil then
         for i = 1, #self.hours do
             local entry = self.hours[i]
             if entry ~= nil then
-                local y = entry.labelY + math.floor((self.rowH - getTextManager():getFontHeight(font)) / 2)
+                local y = entry.labelY + math.floor((self.rowH - fontHgt) / 2)
                 self:drawText(entry.label, entry.labelX, y, 0.85, 0.85, 0.85, 1, font)
             end
         end

@@ -1793,6 +1793,7 @@ local function idleBook(body)
     if BridgeSkills == nil or type(BridgeSkills.eligibleBooks) ~= "function" then return nil end
     local list = nil
     pcall(function() list = BridgeSkills.eligibleBooks(body) end)
+    local fallback = nil
     if type(list) == "table" then
         for i = 1, #list do
             local e = list[i]
@@ -1800,21 +1801,30 @@ local function idleBook(body)
             local status = info ~= nil and info.status or nil
             if e ~= nil and e.item ~= nil and type(e.item.getNumberOfPages) == "function"
                     and status ~= "read" and status ~= "too_hard" and status ~= "obsolete" then
-                return { item = e.item, src = nil }
+                if info ~= nil and info.skill ~= nil and status == "ok" then
+                    return { item = e.item, src = nil }
+                end
+                if fallback == nil then fallback = { item = e.item, src = nil } end
             end
         end
     end
-    if BridgeSkills == nil or type(BridgeSkills.eligibleBooksFromHome) ~= "function" then return nil end
     local home = nil
-    pcall(function() home = BridgeSkills.eligibleBooksFromHome(body) end)
-    if type(home) ~= "table" then return nil end
-    for i = 1, #home do
-        local e = home[i]
-        if e ~= nil and e.item ~= nil then
-            return { item = e.item, src = e.cont, x = e.x, y = e.y, z = e.z }
+    if BridgeSkills ~= nil and type(BridgeSkills.eligibleBooksFromHome) == "function" then
+        pcall(function() home = BridgeSkills.eligibleBooksFromHome(body) end)
+    end
+    if type(home) == "table" then
+        for i = 1, #home do
+            local e = home[i]
+            if e ~= nil and e.item ~= nil then
+                local info = e.info
+                if info ~= nil and info.skill ~= nil and info.status == "ok" then
+                    return { item = e.item, src = e.cont, x = e.x, y = e.y, z = e.z }
+                end
+                if fallback == nil then fallback = { item = e.item, src = e.cont, x = e.x, y = e.y, z = e.z } end
+            end
         end
     end
-    return nil
+    return fallback
 end
 
 local function brushSinkTarget(body, h)

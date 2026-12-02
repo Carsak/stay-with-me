@@ -641,7 +641,12 @@ local function noZombiesInSight(red, body, dist)
     local clear = true
     local d2 = dist * dist
     pcall(function()
-        local list = getCell():getZombieList()
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(red:getX(), red:getY(), dist + 0.01, { z = red:getZ(), zTol = 1, tag = "callout.sight" })
+        end
+        if list == nil then list = getCell():getZombieList() end
+        if list == nil then return end
         local n = list:size()
         for i = 0, n - 1 do
             local z = nil
@@ -650,7 +655,11 @@ local function noZombiesInSight(red, body, dist)
                 local dx, dy = z:getX() - red:getX(), z:getY() - red:getY()
                 if dx * dx + dy * dy < d2 and math.abs(z:getZ() - red:getZ()) < 1 then
                     local seen = false
-                    pcall(function() seen = red:CanSee(z) end)
+                    if BridgeZScan ~= nil and type(BridgeZScan.canSee) == "function" then
+                        seen = BridgeZScan.canSee(z, red, red) == true
+                    else
+                        pcall(function() seen = red:CanSee(z) end)
+                    end
                     if seen then clear = false return end
                 end
             end

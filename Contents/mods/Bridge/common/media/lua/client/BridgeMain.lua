@@ -122,6 +122,8 @@ Bridge.released = nil
 Bridge.releasedTick = 0
 Bridge.releasedByCommand = false
 Bridge.groundTicks = 0
+Bridge.floorStuck = 0
+Bridge.floorTier = 0
 Bridge.lastAsn = ""
 Bridge.hitRestore = nil
 
@@ -2197,6 +2199,38 @@ function Bridge.spawnSpot(cx, cy, z, aroundPlayer)
     return nil
 end
 
+local function spawnDiag(body, stage)
+    if body == nil then log("spawn diag " .. tostring(stage) .. ": body=nil") return end
+    local asn, onFloor, knocked, fallFront, fakeDead, crawler, sitting = "?", "?", "?", "?", "?", "?", "?"
+    local bump, fallVar, x, y, z = "?", "?", "?", "?", "?"
+    local sqTxt = "?"
+    pcall(function() asn = tostring(body:getActionStateName()) end)
+    pcall(function() onFloor = tostring(body:isOnFloor()) end)
+    pcall(function() knocked = tostring(body:isKnockedDown()) end)
+    pcall(function() fallFront = tostring(body:isFallOnFront()) end)
+    pcall(function() fakeDead = tostring(body:isFakeDead()) end)
+    if type(body.isCrawler) == "function" then pcall(function() crawler = tostring(body:isCrawler()) end) end
+    pcall(function() sitting = tostring(body:isSitting()) end)
+    pcall(function() bump = tostring(body:getBumpType()) end)
+    pcall(function() fallVar = tostring(body:getVariableBoolean("fallonfront")) end)
+    pcall(function() x, y, z = body:getX(), body:getY(), body:getZ() end)
+    pcall(function()
+        local sq = body:getCurrentSquare()
+        if sq == nil then sqTxt = "nil" return end
+        local floor, free, veh, water = "?", "?", "?", "?"
+        pcall(function() floor = tostring(sq:getFloor() ~= nil) end)
+        pcall(function() free = tostring(sq:isFree(false)) end)
+        pcall(function() veh = tostring(sq:isVehicleIntersecting()) end)
+        pcall(function() water = tostring(sq:isWaterSquare()) end)
+        sqTxt = string.format("floor=%s free=%s veh=%s water=%s", floor, free, veh, water)
+    end)
+    log(string.format(
+        "spawn diag %s: asn=%s onFloor=%s knocked=%s fallFront=%s fakeDead=%s crawler=%s sitting=%s bump=%s fallVar=%s pos=%.2f,%.2f,%.2f sq[%s] tick=%s zt=%s",
+        tostring(stage), asn, onFloor, knocked, fallFront, fakeDead, crawler, sitting, bump, fallVar,
+        tonumber(x) or -1, tonumber(y) or -1, tonumber(z) or -1, sqTxt,
+        tostring(Bridge.tick), tostring(Bridge.zombieTicks)))
+end
+
 function Bridge.spawnZombie(px, py, pz)
     if BridgeParked ~= nil and BridgeParked.active then pcall(BridgeParked.exit, "spawn") end
     local red = BridgeData.owner()
@@ -2237,11 +2271,14 @@ function Bridge.spawnZombie(px, py, pz)
 
         local chance = BridgeData.isFemale(Bridge.store) and 100 or 0
         Bridge.creating = true
+        log(string.format("spawn args: isCrawler=false isFallOnFront=false isFakeDead=false isKnockedDown=false isInvulnerable=false isSitting=false health=1 chance=%s outfit=%s",
+            tostring(chance), tostring(BridgeBanditsCompat ~= nil and BridgeBanditsCompat.outfit() or "Naked")))
         local okAdd, list = pcall(addZombiesInOutfit, x, y, z, 1, (BridgeBanditsCompat ~= nil and BridgeBanditsCompat.outfit() or "Naked"), chance, false, false, false, false, false, false, 1)
         Bridge.creating = false
         if not okAdd then failed = "addZombiesInOutfit failed: " .. tostring(list) return end
         if list == nil or list:size() == 0 then failed = "addZombiesInOutfit returned nothing" return end
         local body = list:get(0)
+        spawnDiag(body, "raw")
         pcall(BridgeVoice.ensure, body)
         created = body
 
@@ -2267,6 +2304,8 @@ function Bridge.spawnZombie(px, py, pz)
         Bridge.hideBody(body, true)
         Bridge.hiddenSince = Bridge.tick
         Bridge.hiddenTicks = Bridge.zombieTicks
+        Bridge.floorStuck = 0
+        Bridge.floorTier = 0
         Bridge.createdTime = Bridge.time
         Bridge.target = nil
 
@@ -2291,6 +2330,7 @@ function Bridge.spawnZombie(px, py, pz)
                 body:setGodMod(true, true)
             end)
         end
+        spawnDiag(Bridge.body, "humanized")
     end)
     if not ok or failed ~= nil then
         if created ~= nil and Bridge.body ~= created then
@@ -2319,6 +2359,8 @@ function Bridge.spawnZombie(px, py, pz)
         end
         if fur ~= nil then Bridge.store.pregameFur = nil end
     end
+
+    spawnDiag(Bridge.body, "dressed")
 
     return string.format("spawned zombie at %d %d %d, %s", x, y, z, tostring(dressRes))
 end
@@ -5143,6 +5185,8 @@ function Bridge.onZombieDead(zombie)
     BridgeMove.reset(nil)
     BridgeFight.reset(nil)
     Bridge.groundTicks = 0
+    Bridge.floorStuck = 0
+    Bridge.floorTier = 0
     Bridge.hitRestore = nil
     Bridge.respawnAt = Bridge.time + 600
     Bridge.result = "body died, back in 10 s"
@@ -5207,6 +5251,8 @@ function Bridge.failSafeRespawn(why)
     Bridge.target = nil
     Bridge.hitRestore = nil
     Bridge.groundTicks = 0
+    Bridge.floorStuck = 0
+    Bridge.floorTier = 0
     pcall(function() BridgeMove.reset(nil) end)
     pcall(function() BridgeFight.reset(nil) end)
     pcall(function() BridgeHeal.stop("fail-safe") end)
@@ -5911,14 +5957,23 @@ local function updateZombieBody(body)
         or string.sub(asn, 1, 11) == "knockeddown" or string.sub(asn, 1, 5) == "getup")
     if asn ~= Bridge.lastAsn and fallen then
         local onFloor, grapple, bumpFall, knocked, bump, fin = "?", "?", "?", "?", "?", "?"
+        local fallFront, crawler, fakeDead, sitting, z, fallVar = "?", "?", "?", "?", "?", "?"
         pcall(function() onFloor = tostring(body:isOnFloor()) end)
         pcall(function() grapple = tostring(body:isReanimatedForGrappleOnly()) end)
         pcall(function() bumpFall = tostring(body:isBumpFall()) end)
         pcall(function() knocked = tostring(body:isKnockedDown()) end)
         pcall(function() bump = tostring(body:getBumpType()) end)
         pcall(function() fin = tostring(body:getVariableBoolean("BumpAnimFinished")) end)
-        log(string.format("body state %s after %s (onFloor=%s grapple=%s bumpFall=%s knocked=%s bump=%s fin=%s)",
-            tostring(asn), tostring(Bridge.lastAsn), onFloor, grapple, bumpFall, knocked, bump, fin))
+        pcall(function() fallFront = tostring(body:isFallOnFront()) end)
+        if type(body.isCrawler) == "function" then pcall(function() crawler = tostring(body:isCrawler()) end) end
+        pcall(function() fakeDead = tostring(body:isFakeDead()) end)
+        pcall(function() sitting = tostring(body:isSitting()) end)
+        pcall(function() z = tostring(body:getZ()) end)
+        pcall(function() fallVar = tostring(body:getVariableBoolean("fallonfront")) end)
+        local sinceSpawn = Bridge.zombieTicks - (Bridge.hiddenTicks or Bridge.zombieTicks)
+        log(string.format("body state %s after %s (onFloor=%s grapple=%s bumpFall=%s knocked=%s bump=%s fin=%s fallFront=%s crawler=%s fakeDead=%s sitting=%s z=%s fallVar=%s sinceSpawn=%s)",
+            tostring(asn), tostring(Bridge.lastAsn), onFloor, grapple, bumpFall, knocked, bump, fin,
+            fallFront, crawler, fakeDead, sitting, z, fallVar, tostring(sinceSpawn)))
         if string.sub(asn, 1, 8) == "falldown" or string.sub(asn, 1, 8) == "onground" then
             local posed = false
             if BridgeTask ~= nil then
@@ -5964,6 +6019,92 @@ local function updateZombieBody(body)
         end
     else
         Bridge.groundTicks = 0
+    end
+
+    local floorOn = false
+    pcall(function() floorOn = body:isOnFloor() == true end)
+    local floorExempt = Bridge.mp == true
+    if not floorExempt and BridgeTask ~= nil then
+        if type(BridgeTask.isLying) == "function" then
+            local lying = false
+            pcall(function() lying = BridgeTask.isLying(body) == true end)
+            if lying then floorExempt = true end
+        end
+        if not floorExempt and type(BridgeTask.isSeated) == "function" then
+            local seated = false
+            pcall(function() seated = BridgeTask.isSeated(body) == true end)
+            if seated then floorExempt = true end
+        end
+    end
+    if not floorExempt and Bridge.pose ~= nil then floorExempt = true end
+    if not floorExempt and BridgeFastForward ~= nil and BridgeFastForward.flagged ~= nil then floorExempt = true end
+    if not floorExempt and BridgeCar ~= nil and type(BridgeCar.busy) == "function" then
+        local busy = false
+        pcall(function() busy = BridgeCar.busy() == true end)
+        if busy then floorExempt = true end
+    end
+    if not floorExempt and BridgeFight ~= nil and BridgeFight.target ~= nil then floorExempt = true end
+    if not floorExempt and BridgeGunfight ~= nil and BridgeGunfight.target ~= nil then floorExempt = true end
+    if not floorExempt and (Bridge.hitRestore ~= nil or Bridge.hitClean ~= nil) then floorExempt = true end
+    if not floorExempt and BridgeMove ~= nil then
+        if BridgeMove.pendingClimb ~= nil or Bridge.time < (BridgeMove.climbUntil or 0) then floorExempt = true end
+    end
+    if not floorExempt then
+        local dead = false
+        pcall(function() dead = body:isDead() == true end)
+        if dead then floorExempt = true end
+    end
+
+    if floorOn and not floorExempt then
+        Bridge.floorStuck = (Bridge.floorStuck or 0) + (Bridge.dt or 1)
+        local tier = Bridge.floorTier or 0
+        if tier < 1 and Bridge.floorStuck >= 300 then
+            Bridge.floorTier = 1
+            if Bridge.verbose then
+                local asnNow, onFloorNow, knockedNow, bumpNow, fallNow, steppedNow = "?", "?", "?", "?", "?", "?"
+                pcall(function() asnNow = tostring(body:getActionStateName()) end)
+                pcall(function() onFloorNow = tostring(body:isOnFloor()) end)
+                pcall(function() knockedNow = tostring(body:isKnockedDown()) end)
+                pcall(function() bumpNow = tostring(body:getBumpType()) end)
+                pcall(function() fallNow = tostring(body:isFallOnFront()) end)
+                pcall(function() steppedNow = tostring(body:isBeingSteppedOn()) end)
+                log(string.format("floor-stuck tier1: asn=%s onFloor=%s knocked=%s bump=%s fallFront=%s steppedOn=%s since=%.0f",
+                    asnNow, onFloorNow, knockedNow, bumpNow, fallNow, steppedNow, Bridge.floorStuck))
+            end
+            pcall(function() Bridge.clearHitMarks(body) end)
+            pcall(function() body:setBumpType("") body:setVariable("BumpAnimFinished", true) end)
+            pcall(function() body:setReanimateTimer(0) end)
+            pcall(function() body:changeState(ZombieGetUpState.instance()) end)
+        elseif tier < 2 and Bridge.floorStuck >= 600 then
+            Bridge.floorTier = 2
+            if Bridge.verbose then
+                local asnNow, onFloorNow = "?", "?"
+                pcall(function() asnNow = tostring(body:getActionStateName()) end)
+                pcall(function() onFloorNow = tostring(body:isOnFloor()) end)
+                log(string.format("floor-stuck tier2: asn=%s onFloor=%s since=%.0f",
+                    asnNow, onFloorNow, Bridge.floorStuck))
+            end
+            local res = nil
+            pcall(function() res = Bridge.teleportToRed() end)
+            if Bridge.verbose then log("floor-stuck tier2 teleport=" .. tostring(res)) end
+            pcall(function() Bridge.clearHitMarks(body) end)
+            pcall(function() body:setBumpType("") body:setVariable("BumpAnimFinished", true) end)
+            pcall(function() body:changeState(ZombieGetUpState.instance()) end)
+        elseif tier < 3 and Bridge.floorStuck >= 900 then
+            Bridge.floorTier = 3
+            if Bridge.verbose then
+                local asnNow, onFloorNow = "?", "?"
+                pcall(function() asnNow = tostring(body:getActionStateName()) end)
+                pcall(function() onFloorNow = tostring(body:isOnFloor()) end)
+                log(string.format("floor-stuck tier3 respawn: asn=%s onFloor=%s since=%.0f",
+                    asnNow, onFloorNow, Bridge.floorStuck))
+            end
+            pcall(function() Bridge.failSafeRespawn("floor-stuck") end)
+            return
+        end
+    else
+        Bridge.floorStuck = 0
+        Bridge.floorTier = 0
     end
 
     if asn == "climbwindow" or asn == "climbfence" then
@@ -7239,7 +7380,7 @@ CFG.SAFE_COMMANDS = { say = true, voice = true, quiet = true, come = true, follo
     homecache = true,
     look = true, take = true, sizeselftest = true, chores = true, choresselftest = true,
     questsurvivorsselftest = true, questsurvivors = true, corpsespot = true, read = true, readselftest = true, eatreset = true,
-    job = true, target = true, ["assert"] = true, scenario = true, wait = true, verbose = true, help = true, waitfor = true, shot = true, profile = true, give = true, wear = true }
+    job = true, target = true, ["assert"] = true, scenario = true, wait = true, verbose = true, help = true, waitfor = true, shot = true, profile = true, give = true, wear = true, knockdown = true }
 
 
 
@@ -7796,6 +7937,20 @@ function Bridge.run(line)
         return "lose: body object removed on client, server keeps id " .. tostring(Bridge.store and Bridge.store.bodyId)
     end
     if cmd == "come" then return Bridge.teleportToRed() end
+    if cmd == "knockdown" then
+        if Bridge.body == nil then return "knockdown: no body" end
+        local ok = false
+        pcall(function()
+            Bridge.body:setKnockedDown(true)
+            Bridge.body:setOnFloor(true)
+            Bridge.body:setVariable("BumpAnimFinished", false)
+            ok = true
+        end)
+        if not ok then return "knockdown: failed" end
+        Bridge.floorStuck = 0
+        Bridge.floorTier = 0
+        return "knockdown: on floor"
+    end
 
     if cmd == "keep" then return Bridge.setKeep(parts[3]) end
     if cmd == "far" then return Bridge.setFar(parts[3] == "on") end
@@ -10918,8 +11073,15 @@ function Bridge.claimBlockers(square, playerObj)
         return x >= x1 and x < x2 and y >= y1 and y < y2
     end
     local mine, others, companions, strays = false, 0, 0, {}
+    local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    local halfDiag = math.sqrt(((x2 - x1) / 2) ^ 2 + ((y2 - y1) / 2) ^ 2)
     pcall(function()
-        local list = getCell():getZombieList()
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(cx, cy, halfDiag + 0.5, { tag = "claim.blockers" })
+        end
+        if list == nil then list = getCell():getZombieList() end
+        if list == nil then return end
         for i = 0, list:size() - 1 do
             local z = list:get(i)
             if z ~= nil and inside(z) and not (BridgeSeatPuppet ~= nil and type(BridgeSeatPuppet.is) == "function"
@@ -11394,13 +11556,21 @@ function Bridge.ownerZombie(red)
         m.risen = nil
     end
     if not Bridge.every(30) then return nil end
-    pcall(function()
-        local list = getCell():getZombieList()
-        for i = 0, list:size() - 1 do
-            local z = list:get(i)
-            if z ~= nil and z:isAlive() and BridgeFight.ownerRisen(z, red) then m.risen = z break end
-        end
-    end)
+    local refs = nil
+    if BridgeZScan ~= nil and type(BridgeZScan.find) == "function" then
+        refs = BridgeZScan.find(function(z) return z ~= nil and z:isAlive() and BridgeFight.ownerRisen(z, red) end, 1, { tag = "owner.risen" })
+    end
+    if refs ~= nil and refs[1] ~= nil then
+        m.risen = refs[1]
+    elseif refs == nil then
+        pcall(function()
+            local list = getCell():getZombieList()
+            for i = 0, list:size() - 1 do
+                local z = list:get(i)
+                if z ~= nil and z:isAlive() and BridgeFight.ownerRisen(z, red) then m.risen = z break end
+            end
+        end)
+    end
     if m.risen ~= nil and not m.risenLogged then
         m.risenLogged = true
         log("player rose as a zombie: she runs, does not fight him")
@@ -11421,7 +11591,13 @@ function Bridge.mournThreat(body, red)
     pcall(function()
         local bx, by, bz = body:getX(), body:getY(), body:getZ()
         local rx, ry = red:getX(), red:getY()
-        local list = getCell():getZombieList()
+        local radius = math.max(Bridge.MOURN_THREAT, Bridge.MOURN_THREAT_CLOSE) + 0.01
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(bx, by, radius, { z = bz, zTol = 1, tag = "mourn.threat" })
+        end
+        if list == nil then list = getCell():getZombieList() end
+        if list == nil then return end
         for i = 0, list:size() - 1 do
             local z = list:get(i)
             if z ~= nil and z ~= body and z:isAlive() and not z:getVariableBoolean(CFG.BODY.VAR)

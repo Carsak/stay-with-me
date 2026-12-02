@@ -1484,10 +1484,14 @@ do
 
         local cell = getCell()
         if cell == nil then return false end
-        local list = cell:getZombieList()
+        local px, py, pz = player:getX(), player:getY(), player:getZ()
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(px, py, math.sqrt(SWM_NEAR2) + 0.01, { z = pz, zTol = 1, tag = "compat.swm" })
+        end
+        if list == nil then list = cell:getZombieList() end
         if list == nil then return false end
 
-        local px, py, pz = player:getX(), player:getY(), player:getZ()
         local seen = 0
 
         for i = 0, list:size() - 1 do
@@ -1640,7 +1644,11 @@ local function companionOnlyNear(pos)
     if Bridge == nil or Bridge.body == nil or pos == nil then return false end
     local cell = getCell()
     if cell == nil then return false end
-    local list = cell:getZombieList()
+    local list = nil
+    if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+        list = BridgeZScan.near(pos.x, pos.y, 12.01, { z = pos.z, zTol = 1, tag = "compat.companion" })
+    end
+    if list == nil then list = cell:getZombieList() end
     if list == nil then return false end
     local n = list:size()
     if n > 512 then return false end

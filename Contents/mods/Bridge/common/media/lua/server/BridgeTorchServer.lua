@@ -169,11 +169,28 @@ local function torchTick()
     local cell = getCell()
     if cell == nil then return end
     local list = nil
-    pcall(function() list = cell:getZombieList() end)
+    if BridgeZScan ~= nil and type(BridgeZScan.find) == "function" then
+        pcall(function()
+            list = BridgeZScan.find(function(z)
+                if z == nil then return false end
+                local marked = false
+                pcall(function() marked = z:getVariableBoolean("NotAloneBody") == true end)
+                return marked
+            end, nil, { tag = "torch.marked" })
+        end)
+    end
+    if list == nil then
+        pcall(function()
+            local raw = cell:getZombieList()
+            if raw == nil then return end
+            list = {}
+            for i = 0, raw:size() - 1 do list[#list + 1] = raw:get(i) end
+        end)
+    end
     if list == nil then return end
 
-    for i = 0, list:size() - 1 do
-        local z = list:get(i)
+    for i = 1, #list do
+        local z = list[i]
         if z ~= nil then
             local marked = false
             pcall(function() marked = z:getVariableBoolean("NotAloneBody") == true end)

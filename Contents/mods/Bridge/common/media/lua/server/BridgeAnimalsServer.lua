@@ -120,7 +120,11 @@ local function countThreats(a, mod)
     local ax, ay, az = a:getX(), a:getY(), a:getZ()
     local r2 = NPC_CALM_RADIUS * NPC_CALM_RADIUS
     pcall(function()
-        local list = getCell():getZombieList()
+        local list = nil
+        if BridgeZScan ~= nil and type(BridgeZScan.near) == "function" then
+            list = BridgeZScan.near(ax, ay, NPC_CALM_RADIUS + 0.01, { z = az, zTol = 1, tag = "animals.threat" })
+        end
+        if list == nil then list = getCell():getZombieList() end
         if list == nil then return end
         for i = 0, list:size() - 1 do
             local z = list:get(i)

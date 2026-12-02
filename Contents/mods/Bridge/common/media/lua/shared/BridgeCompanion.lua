@@ -86,6 +86,14 @@ function C.bodies()
         scannedAt = t
         bodiesCache = {}
         pcall(function()
+            local refs = nil
+            if BridgeZScan ~= nil and type(BridgeZScan.find) == "function" then
+                refs = BridgeZScan.find(function(z) return z ~= nil and C.isBody(z) end, nil, { tag = "companion.bodies" })
+            end
+            if refs ~= nil then
+                for i = 1, #refs do bodiesCache[#bodiesCache + 1] = refs[i] end
+                return
+            end
             local cell = getCell()
             local list = cell ~= nil and cell:getZombieList() or nil
             if list == nil then return end
