@@ -363,8 +363,8 @@ function BridgeTask.kinds.shower.update(body)
         -- showerWaterSq; only the body position moves to the stand square.
         -- A walk-in stall is entered normally, so it keeps the fixture tile.
         local snap = t
-        if BridgeTask.showerWalkIn ~= true then
-            snap = BridgeTask.showerStand or t
+        if BridgeTask.showerWalkIn ~= true and BridgeTask.showerWaterSq ~= nil then
+            snap = BridgeTask.showerWaterSq
         end
         local tile = nil
         pcall(function() tile = getCell():getGridSquare(snap.x, snap.y, snap.z) end)
