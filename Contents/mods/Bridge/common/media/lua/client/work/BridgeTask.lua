@@ -79,6 +79,7 @@ BridgeTask.CHOP_TIMEOUT = 30 * K.SECOND
 BridgeTask.WALK_TIMEOUT = 20 * K.SECOND
 BridgeTask.HOME_WATER_TTL = 600
 BridgeTask.TROUGH_LOW = 0.5
+BridgeTask.TROUGH_FEED_MAX = 50
 BridgeTask.TROUGH_REACH = 1.45
 BridgeTask.TROUGH_MAX_TRIPS = 60
 BridgeTask.TROUGH_FEED_TRIP = 20
@@ -2953,7 +2954,8 @@ end
 
 
 function BridgeTask.dropTarget(reason, quiet)
-    BridgeTask.markUnreachable(reason, quiet)
+    local more = BridgeTask.queue ~= nil and #BridgeTask.queue > 0
+    BridgeTask.markUnreachable(reason, quiet or more)
 
 
     local body = Bridge ~= nil and Bridge.body or nil

@@ -3526,10 +3526,14 @@ DOOR.BACK = 180
 
 DOOR.PASSED = 0.5
 DOOR.EDGE = 0.4
-DOOR.REACH = 3.2
+DOOR.REACH = 4.5
 DOOR.BACK_OFF = 1.2
-local OWN_BEHIND = 4.0
-local OWN_AT_DOOR = 3.0
+DOOR.WAIT_PLAYER_BEHIND = 1.0
+DOOR.WAIT_PLAYER_AT_DOOR = 1.0
+DOOR.WAIT_GOAL = 2.0
+DOOR.WAIT_OWN_BEHIND = 2.0
+DOOR.WAIT_OWN_AT_DOOR = 1.5
+DOOR.RETRY = 60
 
 
 function DOOR.doorSide(rec, x, y)
@@ -3748,9 +3752,9 @@ function DOOR.closeWait(rec, body, passed)
                 end
             end
         end
-        if passed and rside == rec.side and (inDoorway or rd < 2.0) then
+        if passed and rside == rec.side and (inDoorway or rd < (DOOR.WAIT_PLAYER_BEHIND or 1.0)) then
             wait = "player behind"
-        elseif not passed and (inDoorway or rd < 1.5) then
+        elseif not passed and (inDoorway or rd < (DOOR.WAIT_PLAYER_AT_DOOR or 1.0)) then
             wait = "player at door"
         end
     end
@@ -3763,16 +3767,17 @@ function DOOR.closeWait(rec, body, passed)
         end
         if gx ~= nil and gy ~= nil then
             local gside = DOOR.doorSide(rec, gx, gy)
-            if gside == rec.side then wait = "goal behind" end
+            local gd = dist2d(gx, gy, rec.cx, rec.cy)
+            if gside == rec.side and gd <= (DOOR.WAIT_GOAL or 2.0) then wait = "goal behind" end
         end
     end
     if wait == nil then
         local who = nil
         if passed then
-            who = DOOR.ownNear(rec, body, rec.side, OWN_BEHIND)
+            who = DOOR.ownNear(rec, body, rec.side, DOOR.WAIT_OWN_BEHIND or 2.0)
             if who ~= nil then wait = who .. " behind" end
         else
-            who = DOOR.ownNear(rec, body, nil, OWN_AT_DOOR)
+            who = DOOR.ownNear(rec, body, nil, DOOR.WAIT_OWN_AT_DOOR or 1.5)
             if who ~= nil then wait = who .. " at door" end
         end
     end
@@ -3840,7 +3845,13 @@ function BridgeMove.closeBehind(body)
         elseif math.abs(bz - rec.cells[1].z) >= 0.5 then
             why = "left open: other floor"
         elseif DOOR.doorReach(rec, bx, by) > DOOR.REACH then
-            why = "left open: walked away"
+            rec.retryAt = Bridge.time + (DOOR.RETRY or 60)
+            if rec.walkedLogged ~= true then
+                rec.walkedLogged = true
+                st.walkedAway = st.walkedAway + 1
+                log(sformat("door left open: walked away (will retry) %s at %d,%d d=%.2f limit=%.1f",
+                    tostring(rec.kind), rec.cells[1].x, rec.cells[1].y, DOOR.doorReach(rec, bx, by), DOOR.REACH))
+            end
         else
             local back = side == rec.side and off >= DOOR.BACK_OFF and (Bridge.time - rec.tick) >= DOOR.BACK
             if (passed or back) and BridgeMove.doorAct == nil and Bridge.time >= (rec.retryAt or 0)
@@ -3874,11 +3885,14 @@ function BridgeMove.closeBehind(body)
                     end
                 end
             elseif Bridge.every(60) then
-                log(sformat("door close defer %s at %d,%d passed=%s back=%s reach=%.2f limit=%.1f side=%d recSide=%d keep=%s job=%s route=%s",
+                log(sformat("door close defer %s at %d,%d passed=%s back=%s reach=%.2f limit=%.1f side=%d recSide=%d keep=%s job=%s route=%s doorAct=%s retry=%s hold=%s",
                     tostring(rec.kind), rec.cells[1].x, rec.cells[1].y, tostring(passed), tostring(back),
                     DOOR.doorReach(rec, bx, by), DOOR.REACH, side, rec.side,
                     tostring(rec.keepOpen == true), tostring(jobDoor ~= nil and rec.door == jobDoor),
-                    tostring(routeDoor ~= nil and rec.door == routeDoor)))
+                    tostring(routeDoor ~= nil and rec.door == routeDoor),
+                    tostring(BridgeMove.doorAct ~= nil),
+                    tostring(rec.retryAt ~= nil and Bridge.time < rec.retryAt),
+                    tostring(BridgeMove.holdDoors == true)))
             end
         end
         if why ~= nil then

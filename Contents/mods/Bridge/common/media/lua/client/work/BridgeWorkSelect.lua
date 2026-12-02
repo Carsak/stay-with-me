@@ -527,6 +527,9 @@ local function lootAllowedContainer(c, o)
     pcall(function()
         if o ~= nil and instanceof(o, "IsoThumpable") and o:isLockedToCharacter(BridgeData.owner()) then ok = false end
     end)
+    if ok and o ~= nil and BridgeWash ~= nil and type(BridgeWash.isFeedingTrough) == "function" then
+        pcall(function() if BridgeWash.isFeedingTrough(o) then ok = false end end)
+    end
     if ok and BridgeInventory ~= nil then
         pcall(function() if BridgeInventory.inBody(c) or BridgeInventory.isHers(c) then ok = false end end)
     end
@@ -1204,22 +1207,30 @@ function BridgeWorkSelect.troughsIn(b)
                 local iso = nil
                 pcall(function() iso = use:getIsoObject() end)
                 if iso ~= nil then
-                    local water, maxWater = nil, nil
-                    pcall(function() water = tonumber(iso:getWater()) end)
-                    pcall(function() maxWater = tonumber(iso:getMaxWater()) end)
-                    if water == nil and use.water ~= nil then water = tonumber(use.water) end
-                    if maxWater == nil and use.maxWater ~= nil then maxWater = tonumber(use.maxWater) end
-                    local feed, maxFeed = 0, 0
-                    pcall(function() feed = iso:getCurrentFeedAmount() or 0 end)
-                    pcall(function() maxFeed = iso:getMaxFeed() or 0 end)
-                    local lowWater = maxWater ~= nil and maxWater > 0
-                        and water ~= nil and water < maxWater * 0.5
-                    local lowFeed = maxFeed ~= nil and maxFeed > 0 and feed < maxFeed * 0.5
+                    local tx = tonumber(use.x) or rec.x
+                    local ty = tonumber(use.y) or rec.y
+                    local tz = tonumber(use.z) or z
+                    local lowWater, lowFeed = false, false
+                    if BridgeTask ~= nil and type(BridgeTask.troughNeedInfo) == "function" then
+                        lowWater, lowFeed = BridgeTask.troughNeedInfo({ x = tx, y = ty, z = tz, trough = iso })
+                    else
+                        local water, maxWater = nil, nil
+                        pcall(function() water = tonumber(iso:getWater()) end)
+                        pcall(function() maxWater = tonumber(iso:getMaxWater()) end)
+                        if water == nil and use.water ~= nil then water = tonumber(use.water) end
+                        if maxWater == nil and use.maxWater ~= nil then maxWater = tonumber(use.maxWater) end
+                        local feed, maxFeed = 0, 0
+                        pcall(function() feed = iso:getCurrentFeedAmount() or 0 end)
+                        pcall(function() maxFeed = iso:getMaxFeed() or 0 end)
+                        lowWater = maxWater ~= nil and maxWater > 0
+                            and water ~= nil and water < maxWater * 0.5
+                        lowFeed = maxFeed ~= nil and maxFeed > 0 and feed < maxFeed * 0.5
+                    end
                     if lowWater or lowFeed then
                         out[#out + 1] = {
-                            x = tonumber(use.x) or rec.x,
-                            y = tonumber(use.y) or rec.y,
-                            z = tonumber(use.z) or z,
+                            x = tx,
+                            y = ty,
+                            z = tz,
                             trough = iso,
                             lua = use,
                         }

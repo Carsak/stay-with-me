@@ -894,7 +894,7 @@ function BridgeData.lootMaxWeight(rec)
 end
 
 
-BridgeData.MENU_ORDER_IDS = { "cancel", "talk", "heal", "equip", "wait", "mind", "actions", "fight", "guns", "torch", "jobs", "home" }
+BridgeData.MENU_ORDER_IDS = { "cancel", "mind", "talk", "heal", "equip", "wait", "actions", "fight", "guns", "torch", "jobs", "home" }
 BridgeData.MENU_ORDER_SET = {}
 for _, id in ipairs(BridgeData.MENU_ORDER_IDS) do BridgeData.MENU_ORDER_SET[id] = true end
 

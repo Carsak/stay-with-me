@@ -81,11 +81,20 @@ function BridgeTask.troughFeedContainer(target, iso)
     return cont
 end
 
+local function troughFeedFull(target)
+    local cont = BridgeTask.troughFeedContainer(target)
+    if cont == nil then return false end
+    local n = 0
+    pcall(function() n = cont:getItems():size() end)
+    return n >= (BridgeTask.TROUGH_FEED_MAX or 50)
+end
+
 local function troughNeeds(target, raw)
     local water, maxWater, feed, maxFeed = S.troughLevels(target)
     local needWater = maxWater > 0 and water < maxWater * (BridgeTask.TROUGH_LOW or 0.5)
     local feedable = raw == true or BridgeTask.troughFeedContainer(target) ~= nil
     local needFeed = feedable and maxFeed > 0 and feed < maxFeed * (BridgeTask.TROUGH_LOW or 0.5)
+        and not troughFeedFull(target)
     return needWater, needFeed, water, maxWater, feed, maxFeed
 end
 
@@ -502,11 +511,10 @@ local function troughFeedUpdate(body, target)
                     contN = cont:getItems():size()
                 end)
                 local _, _, fBefore, fMax = S.troughLevels(target)
-                local okAdd, errAdd = pcall(function() iso:onFoodAdded() end)
                 local _, _, fAfter = S.troughLevels(target)
                 U.log(string.format(
-                    "trough feed transfer item=%s inCont=%s contN=%d onFoodAdded=%s(%s) feed=%.2f->%.2f/%.2f",
-                    tostring(doneItem), tostring(inCont), contN, tostring(okAdd), tostring(errAdd),
+                    "trough feed transfer item=%s inCont=%s contN=%d onFoodAdded=auto feed=%.2f->%.2f/%.2f",
+                    tostring(doneItem), tostring(inCont), contN,
                     fBefore or -1, fAfter or -1, fMax or -1))
                 BridgeTask.troughTripFeed = (BridgeTask.troughTripFeed or 0) + 1
                 if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then Bridge.itemsChanged() end
@@ -518,7 +526,7 @@ local function troughFeedUpdate(body, target)
     end
     if BridgeTask.lootNextAt ~= nil and Bridge.time < BridgeTask.lootNextAt then return "busy" end
     if (BridgeTask.troughTripFeed or 0) >= (BridgeTask.TROUGH_FEED_TRIP or 20) then
-        BridgeTask.troughFailed = true
+        BridgeTask.troughFailed = false
         if BridgeTask.troughSaidNoFeed ~= true then
             BridgeTask.troughSaidNoFeed = true
             Bridge.speak("JobTroughNoFeed")
