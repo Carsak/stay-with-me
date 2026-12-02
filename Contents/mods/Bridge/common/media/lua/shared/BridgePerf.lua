@@ -19,6 +19,7 @@ P.ages = {
     gunItem = 60,
     fetchAmmo = 120,
     homeTargets = 120,
+    homeItems = 120,
     ooa = 60,
     reserve = 15,
     needAmmo = 30,
@@ -41,6 +42,7 @@ P.agesBase = {
     gunItem = 1,
     fetchAmmo = 1,
     homeTargets = 1,
+    homeItems = 1,
     ooa = 1,
     reserve = 1,
     needAmmo = 1,
@@ -111,9 +113,11 @@ function P.set(n)
 end
 
 function P.statusText()
-    return string.format("perf tier=%d zscan=%d/%d/%d bodyVar=%d outfit=%d ammo=%d scanFrame=%d snapshot=%d backup=%d items=%d wornBags=%d melee=%d fetch=%d",
+    return string.format("perf tier=%d zscan=%d/%d/%d bodyVar=%d outfit=%d ammo=%d scanFrame=%d snapshot=%d backup=%d items=%d wornBags=%d melee=%d fetch=%d homeTargets=%d homeItems=%d gunItem=%d ooa=%d reserve=%d needAmmo=%d hasAmmo=%d torch=%d",
         tier(), P.age("zscan"), P.age("zscanShort"), P.age("zscanTight"), P.age("bodyVar"),
         P.age("outfit"), P.age("ammoPresence"), P.age("scanFrame"),
         P.everyTier2.snapshot, P.everyTier2.backup,
-        P.age("items"), P.age("wornBags"), P.age("melee"), P.age("fetchAmmo"))
+        P.age("items"), P.age("wornBags"), P.age("melee"), P.age("fetchAmmo"),
+        P.age("homeTargets"), P.age("homeItems"), P.age("gunItem"), P.age("ooa"),
+        P.age("reserve"), P.age("needAmmo"), P.age("hasAmmo"), P.age("torch"))
 end

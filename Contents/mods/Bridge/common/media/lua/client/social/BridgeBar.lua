@@ -79,8 +79,22 @@ local function drawBar(self)
     local lift = 128 * Core.getTileScale() / 2 / zoom
     local x, y
     if Bridge ~= nil and Bridge.view3D ~= nil and Bridge.view3D(pn) then
-        x = getPlayerScreenLeft(pn) + getPlayerScreenWidth(pn) / 2
-        y = getPlayerScreenTop(pn) + getPlayerScreenHeight(pn) * 0.80
+        local seen = false
+        pcall(function()
+            local sq = z:getCurrentSquare()
+            seen = sq ~= nil and sq:isCanSee(pn)
+        end)
+        if not seen then return end
+        local px, py = nil, nil
+        if Bridge.screenProject ~= nil and Bridge.screenPoint ~= nil then
+            px, py = Bridge.screenPoint(pn, z:getX(), z:getY(), z:getZ(), 0.816)
+        end
+        if px ~= nil and py ~= nil then
+            x, y = px, py - BAR_H - LIFT_EXTRA
+        else
+            x = getPlayerScreenLeft(pn) + getPlayerScreenWidth(pn) / 2
+            y = getPlayerScreenTop(pn) + getPlayerScreenHeight(pn) * 0.80
+        end
     else
         x = isoToScreenX(pn, z:getX(), z:getY(), z:getZ())
         y = isoToScreenY(pn, z:getX(), z:getY(), z:getZ()) - lift - BAR_H - LIFT_EXTRA
@@ -94,6 +108,7 @@ local function drawBar(self)
     local left = math.floor(x - BAR_W / 2)
     local top = math.floor(y)
     local v = stamina()
+    if v >= 1 then return end
     local fill = fillColor()
 
     self:drawRect(left - BAR_PAD, top - BAR_PAD, BAR_W + BAR_PAD * 2, BAR_H + BAR_PAD * 2,

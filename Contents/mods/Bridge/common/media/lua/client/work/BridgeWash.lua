@@ -46,7 +46,17 @@ function BridgeWash.sayLine(pool, fallbackKey)
     pcall(function()
         if BridgeMoments ~= nil and BridgeMoments.line ~= nil then text = BridgeMoments.line(pool) end
     end)
-    if text ~= nil and text ~= "" then Bridge.speakText(text) else Bridge.speak(fallbackKey) end
+    if text ~= nil and text ~= "" then
+        if Bridge ~= nil and type(Bridge.speakJobText) == "function" then
+            Bridge.speakJobText(text)
+        else
+            Bridge.speakText(text)
+        end
+    elseif Bridge ~= nil and type(Bridge.speakJob) == "function" then
+        Bridge.speakJob(fallbackKey)
+    else
+        Bridge.speak(fallbackKey)
+    end
 end
 
 local function sayWash(pool, key)
@@ -428,7 +438,7 @@ local function copyWaterList(src)
     return out
 end
 
-function BridgeWash.waterList(body, centre, radius, rect)
+function BridgeWash.waterList(body, centre, radius, rect, noProxy)
     local nowTick = Bridge ~= nil and tonumber(Bridge.tick) or nil
     local key = nil
     if body ~= nil then
@@ -462,6 +472,8 @@ function BridgeWash.waterList(body, centre, radius, rect)
         local home = nil
         pcall(function() local sq = body:getCurrentSquare() if sq ~= nil then home = sq:getBuilding() end end)
         local r = radius or RADIUS
+        local scanZ = bz
+        if rect ~= nil and rect.z ~= nil then scanZ = math.floor(rect.z) end
         local xs, ys = {}, {}
         if rect ~= nil then
             for x = rect.x1, rect.x2 do xs[#xs + 1] = x end
@@ -480,7 +492,7 @@ function BridgeWash.waterList(body, centre, radius, rect)
         for xi = 1, #xs do
             for yi = 1, #ys do
                 local x, y = xs[xi], ys[yi]
-                local sq = cell:getGridSquare(x, y, bz)
+                local sq = cell:getGridSquare(x, y, scanZ)
                 if sq ~= nil then
                     local objects = sq:getObjects()
                     local added = false
@@ -514,7 +526,7 @@ function BridgeWash.waterList(body, centre, radius, rect)
             end
         end
     end)
-    if ranked and #list == 0 then
+    if ranked and #list == 0 and not noProxy then
         for i = 1, #proxies do list[#list + 1] = proxies[i] end
     end
     if ranked then
@@ -693,66 +705,45 @@ local function spotNear(body, sink)
     end
     return nil
 end
+BridgeWash.spotNear = spotNear
 
-function BridgeWash.stop(why)
-    BridgeWash.state = "idle"
-    BridgeWash.sink = nil
-    BridgeWash.spot = nil
-    BridgeWash.queue = nil
-    BridgeWash.info = "stopped: " .. tostring(why)
+function BridgeWash.findBrushWater(body, rect)
+    local list = BridgeWash.waterList(body, nil, nil, rect, true)
+    local out = {}
+    for i = 1, #list do
+        local spot = nil
+        pcall(function() spot = spotNear(body, list[i].o) end)
+        if spot ~= nil then out[#out + 1] = { o = list[i].o, spot = spot } end
+    end
+    if #out == 0 then return nil, nil, out end
+    return out[1].o, out[1].spot, out
 end
 
 
-local function nextWater(body)
-    while BridgeWash.queue ~= nil and #BridgeWash.queue > 0 do
-        local entry = table.remove(BridgeWash.queue, 1)
-        local spot = nil
-        pcall(function() spot = spotNear(body, entry.o) end)
-        if spot ~= nil then
-            BridgeWash.sink = entry.o
-            BridgeWash.spot = spot
-            BridgeWash.best = math.huge
-            BridgeWash.progressAt = Bridge.time
-            BridgeWash.goal = nil
-            BridgeWash.fails = 0
-            BridgeWash.lastUpdate = Bridge.time
-            BridgeMove.doorWay = nil
-            return true
-        end
-    end
+function BridgeWash.busy()
+    if BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return true end
+    if BridgeTask ~= nil and BridgeTask.active == true and BridgeTask.kind == "washSink" then return true end
     return false
 end
 
 
-
-function BridgeWash.start(why)
-    if Bridge == nil or not Bridge.drivable() then return "no body here" end
-    local body = Bridge.body
-    if BridgeWash.dirtyParts(body) == 0 then
-        sayWash("WashClean", "AlreadyClean")
-        return "already clean"
+function BridgeWash.stop(why)
+    if (why == "menu" or why == "command") and BridgeChores ~= nil
+            and type(BridgeChores.noteManualStop) == "function" then
+        pcall(BridgeChores.noteManualStop, "wash")
     end
-    local list = BridgeWash.waterList(body)
-    if #list == 0 then
-        sayWash("WashNoWater", "NoWater")
-        return "no water nearby"
+    if BridgeTask ~= nil and BridgeTask.active == true and BridgeTask.kind == "washSink" then
+        pcall(BridgeTask.cancel, tostring(why or "wash"))
     end
-    BridgeWash.queue = list
-    if not nextWater(body) then
-        BridgeWash.queue = nil
-        sayWash("WashNoPath", "CantReachWater")
-        return "water not reachable"
-    end
-    pcall(function() BridgeHeal.stop("wash") end)
-    BridgeMove.pathResult = "none"
-    BridgeWash.state = "going"
-    BridgeWash.since = Bridge.time
-    BridgeWash.info = "going " .. tostring(why)
-    Bridge.pose = nil
-    BridgeWash.what = washWhat(body)
-    sayWash("WashGo" .. BridgeWash.what, "GoWash")
-    return "going to wash"
+    BridgeWash.state = "idle"
+    BridgeWash.sink = nil
+    BridgeWash.spot = nil
+    BridgeWash.queue = nil
+    BridgeWash.chore = nil
+    BridgeWash.info = "stopped: " .. tostring(why)
 end
+
+
 
 
 
@@ -845,6 +836,7 @@ local function clean(body, sink, scope)
         end
     end)
     pcall(function() BridgeInventory.applyWorn(body) end)
+    if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then pcall(Bridge.itemsChanged) end
     pcall(function() body:resetModelNextFrame() end)
     pcall(function() body:resetModel() end)
     return water, washed
@@ -852,114 +844,5 @@ end
 BridgeWash.clean = clean
 
 
-function BridgeWash.update(body)
-    if BridgeWash.state == "idle" then return false end
-    local sink = BridgeWash.sink
-    if sink == nil or BridgeWash.spot == nil then BridgeWash.stop("lost water") return false end
-
-    if Bridge.every(10) then
-        local threat = false
-        pcall(function()
-            local list = nil
-            if BridgeZScan ~= nil then
-                list = BridgeZScan.near(body:getX(), body:getY(), 5, { tag = "wash.threat" })
-            end
-            if list == nil then list = getCell():getZombieList() end
-            for i = 0, list:size() - 1 do
-                local z = list:get(i)
-                if z ~= nil and z ~= body and z:isAlive() and not z:getVariableBoolean(Bridge.BODY_VAR)
-                    and math.abs(z:getZ() - body:getZ()) < 0.8 and dist(z, body:getX(), body:getY()) < 5
-                    and not BridgeData.harmless(z) then
-                    threat = true
-                    break
-                end
-            end
-        end)
-        if threat then
-            BridgeWash.stop("zombie")
-            sayWash("WashZombie", "WashLater")
-            return false
-        end
-    end
-    local spot = BridgeWash.spot
-    if BridgeWash.state == "going" then
-
-
-        local here = nil
-        pcall(function() here = body:getCurrentSquare() end)
-        local sinkSq = nil
-        pcall(function() sinkSq = sink:getSquare() end)
-        if here ~= nil and dist(body, spot.x, spot.y) <= REACH and besideWater(sinkSq, here)
-            and math.floor(body:getZ() + 0.01) == sinkSq:getZ() then
-            BridgeMove.stopPath(body)
-            BridgeWash.state = "washing"
-            BridgeWash.since = Bridge.time
-            return true
-        end
-
-
-
-        if Bridge.time - (BridgeWash.lastUpdate or 0) > 5 then BridgeWash.progressAt = Bridge.time end
-        BridgeWash.lastUpdate = Bridge.time
-        local goal = BridgeMove.doorWay or spot
-        if goal ~= BridgeWash.goal then
-            BridgeWash.goal = goal
-            BridgeWash.best = math.huge
-            BridgeWash.progressAt = Bridge.time
-        end
-        local d = dist(body, goal.x, goal.y)
-        if d < (BridgeWash.best or math.huge) - 0.3 then
-            BridgeWash.best = d
-            BridgeWash.progressAt = Bridge.time
-        end
-        local stalled = (Bridge.time - BridgeWash.progressAt) > STALL_TICKS
-        if BridgeMove.pathResult == tostring(BehaviorResult.Failed) and not BridgeMove.pathing then
-            if BridgeWash.failTick ~= Bridge.tick then BridgeWash.fails = (BridgeWash.fails or 0) + 1 end
-            BridgeWash.failTick = Bridge.tick
-            BridgeMove.pathResult = "none"
-        end
-        local failed = (BridgeWash.fails or 0) >= 2
-        if stalled or failed or (Bridge.time - BridgeWash.since) > GO_TICKS then
-            BridgeWash.fails = 0
-            BridgeMove.stopPath(body)
-            BridgeMove.pathResult = "none"
-            if (Bridge.time - BridgeWash.since) <= GO_TICKS and nextWater(body) then
-                log("water not reachable, next source")
-                return true
-            end
-            BridgeWash.stop("cannot reach")
-            sayWash("WashNoPath", "CantReachWater")
-            return false
-        end
-        BridgeMove.walkType = "Walk"
-        pcall(function() BridgeMove.goToward(body, spot.x, spot.y, spot.z, true) end)
-        return true
-    end
-
-    pcall(function()
-        local sq = sink:getSquare()
-        body:faceLocationF(sq:getX() + 0.5, sq:getY() + 0.5)
-    end)
-    pcall(function() if body:getBumpType() ~= "washFace" then body:setBumpType("washFace") end end)
-    if (Bridge.time - BridgeWash.since) >= WASH_TICKS then
-        local water, washed = clean(body, sink)
-        pcall(function() body:setBumpType("") end)
-        log("washed, water used " .. tostring(water) .. ", items washed " .. tostring(washed))
-        BridgeWash.stop("done")
-        BridgeWash.info = "done water=" .. tostring(water)
-        sayWash("WashDone" .. (BridgeWash.what or "Both"), "Washed")
-        pcall(function() Bridge.saveOutfit() end)
-
-
-        local st = Bridge.store
-        local blocked = false
-        pcall(function() blocked = st ~= nil and st.waitX ~= nil and BridgeMove.seatBlocks(st.waitX, st.waitY, st.waitZ or 0) end)
-        if Bridge.mode ~= "follow" and st ~= nil and st.waitX ~= nil and not blocked then
-            Bridge.target = { x = st.waitX, y = st.waitY, z = st.waitZ or 0 }
-            Bridge.targetSince = Bridge.time
-        end
-    end
-    return true
-end
 
 if BridgeLog ~= nil and BridgeLog.on() then print("[BridgeWash] loaded") end

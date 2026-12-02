@@ -32,6 +32,81 @@ local function tip(option, text)
     end)
 end
 
+-- Minimal in-memory context that mirrors the ISContextMenu methods BridgeMenu
+-- uses, so the same option tree can be built without a live UI context.
+BridgeMenu.TreeContext = {}
+BridgeMenu.TreeContext.__index = BridgeMenu.TreeContext
+
+function BridgeMenu.TreeContext.new(parent)
+    return setmetatable({
+        player = parent and parent.player or 0,
+        options = {},
+        numOptions = 0,
+        submenus = {},
+        subOptionNums = 0,
+        isTreeContext = true,
+    }, BridgeMenu.TreeContext)
+end
+
+function BridgeMenu.TreeContext:addOption(name, target, onSelect, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10)
+    local option = {
+        id = #self.options + 1,
+        name = name,
+        onSelect = onSelect,
+        target = target,
+        param1 = p1, param2 = p2, param3 = p3, param4 = p4, param5 = p5,
+        param6 = p6, param7 = p7, param8 = p8, param9 = p9, param10 = p10,
+        subOption = nil,
+    }
+    table.insert(self.options, option)
+    self.numOptions = #self.options
+    return option
+end
+
+function BridgeMenu.TreeContext:addOptionOnTop(name, target, onSelect, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10)
+    local option = {
+        id = 1,
+        name = name,
+        onSelect = onSelect,
+        target = target,
+        param1 = p1, param2 = p2, param3 = p3, param4 = p4, param5 = p5,
+        param6 = p6, param7 = p7, param8 = p8, param9 = p9, param10 = p10,
+        subOption = nil,
+    }
+    table.insert(self.options, 1, option)
+    for i, o in ipairs(self.options) do o.id = i end
+    self.numOptions = #self.options
+    return option
+end
+
+function BridgeMenu.TreeContext:addSubMenu(option, menu)
+    self.subOptionNums = self.subOptionNums + 1
+    option.subOption = self.subOptionNums
+    self.submenus[self.subOptionNums] = menu
+end
+
+function BridgeMenu.TreeContext:getOptionFromName(name)
+    for _, option in ipairs(self.options) do
+        if option.name == name then return option end
+    end
+    return nil
+end
+
+function BridgeMenu.TreeContext:getSubMenu(id)
+    return self.submenus[id]
+end
+
+function BridgeMenu.TreeContext:isEmpty()
+    return #self.options == 0
+end
+
+function BridgeMenu.submenu(context)
+    if context ~= nil and context.isTreeContext then
+        return BridgeMenu.TreeContext.new(context)
+    end
+    return ISContextMenu:getNew(context)
+end
+
 local MISSING_KEY = {
     axe = "Need_Axe",
     implement = "Need_CleanImplement",
@@ -253,6 +328,9 @@ function BridgeMenu.statusParts(short)
         if tag ~= "" then return text, tag end
         return text, ""
     end
+    if BridgeMeet ~= nil and type(BridgeMeet.unjoined) == "function" and BridgeMeet.unjoined() then
+        return withTag(tr("MeetNotYet"))
+    end
     if BridgeCar ~= nil and BridgeCar.inCarForMenu() then
         if BridgeMenu.inCarWithRed() then return withTag(line("StatusInCar")) end
         return line("StatusInCar"), ""
@@ -260,10 +338,12 @@ function BridgeMenu.statusParts(short)
     if present() then
         local key = "StatusHere"
         if mode == "rest" then key = "StatusResting"
-        elseif mode == "wait" then key = "StatusWaiting" end
+        elseif mode == "wait" then key = "StatusWaiting"
+        elseif mode == "home" then key = "StatusHome" end
         return withTag(line(key))
     end
     if BridgeData.wants(st) and mode ~= "follow" and st ~= nil and st.waitX ~= nil then
+        if mode == "home" then return line("StatusHome"), "" end
         return line("StatusWaiting"), ""
     end
     return line("StatusAway"), ""
@@ -281,6 +361,33 @@ function BridgeMenu.onCall()
     Bridge.call()
 end
 
+function BridgeMenu.onReport()
+    if BridgeReport == nil or type(BridgeReport.generate) ~= "function" then return end
+    local ok, text, path, wrote, copied = pcall(BridgeReport.generate)
+    local player = nil
+    if BridgeData ~= nil and type(BridgeData.owner) == "function" then player = BridgeData.owner() end
+    local msg = nil
+    local good = false
+    if not ok then
+        msg = "error: " .. tostring(text)
+    elseif wrote == false then
+        msg = "Could not write " .. tostring(path)
+    elseif copied then
+        msg = tr("ReportDone", "Zomboid\\Lua\\" .. tostring(path))
+        good = true
+    else
+        msg = "Zomboid\\Lua\\" .. tostring(path) .. " (clipboard unavailable)"
+    end
+    if player ~= nil then
+        if good then
+            pcall(function() HaloTextHelper.addGoodText(player, msg) end)
+        else
+            pcall(function() HaloTextHelper.addBadText(player, msg) end)
+        end
+    end
+    log("report menu path=" .. tostring(path) .. " wrote=" .. tostring(wrote) .. " copied=" .. tostring(copied))
+end
+
 function BridgeMenu.onFollow()
     Bridge.setMode("follow")
     Bridge.speak("Follow")
@@ -296,6 +403,31 @@ function BridgeMenu.onRest()
     Bridge.speak("Rest")
 end
 
+function BridgeMenu.onHome()
+    local h = nil
+    pcall(function() h = BridgeHome ~= nil and BridgeHome.get() or nil end)
+    if h == nil then
+        Bridge.speakText(tr("HomeNone"))
+        return
+    end
+    local inside = false
+    if Bridge ~= nil and Bridge.body ~= nil then
+        pcall(function()
+            inside = BridgeHome.inArea(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
+        end)
+    end
+    if not inside then
+        Bridge.speakText(tr("HomeModeOutside"))
+        return
+    end
+    local res = Bridge.setMode("home")
+    if res == "no home" then
+        Bridge.speakText(tr("HomeNone"))
+    else
+        Bridge.speak("HomeMode")
+    end
+end
+
 function BridgeMenu.onHeal()
     local res = BridgeHeal.request()
     log("heal from menu: " .. tostring(res))
@@ -303,10 +435,6 @@ end
 
 function BridgeMenu.onEquip(playerNum)
     if BridgeEquip ~= nil and type(BridgeEquip.toggle) == "function" then BridgeEquip.toggle(playerNum) end
-end
-
-function BridgeMenu.onWash()
-    BridgeWash.start("menu")
 end
 
 function BridgeMenu.onExercise()
@@ -406,7 +534,7 @@ end
 
 local function actionsMenu(context)
     local option = context:addOption(tr("Actions"))
-    local sub = ISContextMenu:getNew(context)
+    local sub = BridgeMenu.submenu(context)
     context:addSubMenu(option, sub)
     return sub
 end
@@ -418,6 +546,8 @@ end
 
 local function buildHeal(context, playerNum, env)
     if not env.inRange then return end
+    if BridgeHeal ~= nil and type(BridgeHeal.treatable) == "function"
+            and not BridgeHeal.treatable(BridgeData.owner()) then return end
     local heal = context:addOption(tr("HealMe"), nil, BridgeMenu.onHeal)
     if not Bridge.drivable() or not Bridge.alive() then
         heal.notAvailable = true
@@ -438,18 +568,43 @@ local function buildEquip(context, playerNum, env)
     end
 end
 
-local function buildWait(context, playerNum, env)
-    if env.mode == "follow" then
-        context:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
-    else
+local function buildWaitOnly(context, playerNum, env)
+    context:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
+end
+
+local function buildMindHouse(context, playerNum, env)
+    if env.mode == "home" then return end
+    local hasHome = false
+    pcall(function() hasHome = BridgeHome ~= nil and BridgeHome.get() ~= nil end)
+    local inside = false
+    if hasHome and Bridge ~= nil and Bridge.body ~= nil then
+        pcall(function()
+            inside = BridgeHome.inArea(Bridge.body:getX(), Bridge.body:getY(), Bridge.body:getZ(), 0) == true
+        end)
+    end
+    local homeOpt = context:addOption(tr("HomeMode"), nil, BridgeMenu.onHome)
+    if not hasHome then
+        homeOpt.notAvailable = true
+        tip(homeOpt, tr("HomeModeNoHome"))
+    elseif not inside then
+        homeOpt.notAvailable = true
+        tip(homeOpt, tr("HomeModeOutside"))
+    end
+end
+
+local function buildMindCome(context, playerNum, env)
+    if env.mode ~= "follow" then
         context:addOption(tr("ComeWithMe"), nil, BridgeMenu.onFollow)
     end
+    buildMindHouse(context, playerNum, env)
 end
 
 local function buildActions(context, playerNum, env)
     local actions = actionsMenu(context)
     if env.mode == "rest" then
-        actions:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
+        if not BridgeData.menuShown(env.st, "wait") then
+            actions:addOption(tr("WaitHere"), nil, BridgeMenu.onWait)
+        end
     elseif env.inRange then
         actions:addOption(tr("Rest"), nil, BridgeMenu.onRest)
     end
@@ -476,12 +631,12 @@ end
 
 local function buildGun(context, env)
     local parent = context:addOption(tr("GunMenu"))
-    local gun = ISContextMenu:getNew(context)
+    local gun = BridgeMenu.submenu(context)
     context:addSubMenu(parent, gun)
 
     local function addMenu(key, entries)
         local opt = gun:addOption(tr(key))
-        local sub = ISContextMenu:getNew(gun)
+        local sub = BridgeMenu.submenu(gun)
         gun:addSubMenu(opt, sub)
         for _, entry in ipairs(entries) do
             local value = entry[1]
@@ -530,7 +685,7 @@ end
 local function addKeepMenu(parent, env)
     if not BridgeData.KEEP_ON then return end
     local keepOption = parent:addOption(tr("Keep"))
-    local keep = ISContextMenu:getNew(parent)
+    local keep = BridgeMenu.submenu(parent)
     parent:addSubMenu(keepOption, keep)
     local far = BridgeData.farOf(env.st)
     local side = BridgeData.keepOf(env.st)
@@ -554,7 +709,7 @@ local function buildFight(context, playerNum, env)
         combatOption.isDisabled = true
         tip(combatOption, tr("CombatGuardTip"))
     else
-        local combat = ISContextMenu:getNew(context)
+        local combat = BridgeMenu.submenu(context)
         context:addSubMenu(combatOption, combat)
         buildGun(combat, env)
         local combatMode = BridgeData.combatOf(env.st)
@@ -570,7 +725,7 @@ end
 
 local function buildTorch(context, playerNum, env)
     local torchOption = context:addOption(tr("OptTorch"))
-    local torch = ISContextMenu:getNew(context)
+    local torch = BridgeMenu.submenu(context)
     context:addSubMenu(torchOption, torch)
     local torchMode = BridgeData.torchMode(env.st)
     for _, entry in ipairs({ { "off", "OptTorchOff" }, { "auto", "OptTorchAuto" } }) do
@@ -581,7 +736,7 @@ end
 
 local function addLootWorkMenu(parent)
     local lootOption = parent:addOption(tr("WindowLoot"))
-    local loot = ISContextMenu:getNew(parent)
+    local loot = BridgeMenu.submenu(parent)
     parent:addSubMenu(lootOption, loot)
     if BridgeTask.LOOTING_ENABLED == 1 then
         local okLoot = false
@@ -624,7 +779,7 @@ local function addSowSubMenu(parent, labelKey, onPick)
     local rows = sowRows()
     if #rows == 0 then return nil end
     local opt = parent:addOption(tr(labelKey))
-    local sub = ISContextMenu:getNew(parent)
+    local sub = BridgeMenu.submenu(parent)
     parent:addSubMenu(opt, sub)
     for i = 1, #rows do
         local row = rows[i]
@@ -645,7 +800,7 @@ local function addGardeningMenu(jobs)
         and BridgeTask.kinds ~= nil and BridgeTask.kinds.tendCrops ~= nil
     if not hasHarvest and not hasDig and not hasSow and not hasTend then return end
     local gardenOpt = jobs:addOption(tr("Gardening"))
-    local garden = ISContextMenu:getNew(jobs)
+    local garden = BridgeMenu.submenu(jobs)
     jobs:addSubMenu(gardenOpt, garden)
     if hasSow then
         addSowSubMenu(garden, "JobPlantSeeds", BridgeMenu.onJobSowSeeds)
@@ -671,7 +826,7 @@ local function addAnimalMenu(jobs)
     local care = BridgeTask.HUTCHCARE_ENABLED == 1 and BridgeTask.kinds.animalCare ~= nil
     if not pet and not trough and not care then return end
     local animalOpt = jobs:addOption(tr("Animals"))
-    local animals = ISContextMenu:getNew(jobs)
+    local animals = BridgeMenu.submenu(jobs)
     jobs:addSubMenu(animalOpt, animals)
     if pet or care then
         local opt = animals:addOption(tr("JobTendAnimals"), nil, BridgeMenu.onJobTendAnimals)
@@ -685,13 +840,59 @@ local function addAnimalMenu(jobs)
 end
 
 local function buildWorkDoors(jobs)
-    if BridgeTask == nil or BridgeTask.DOORS_ENABLED ~= 1 then return end
-    local doorsOption = jobs:addOption(tr("Doors"))
-    local doors = ISContextMenu:getNew(jobs)
-    jobs:addSubMenu(doorsOption, doors)
-    local open = doors:addOption(tr("JobOpenDoors"), nil, BridgeMenu.onJobOpenDoors)
-    local close = doors:addOption(tr("JobCloseDoors"), nil, BridgeMenu.onJobCloseDoors)
-    if BridgeTask.active then open.notAvailable = true; close.notAvailable = true end
+    if BridgeTask == nil then return nil end
+    local doorsOn = BridgeTask.DOORS_ENABLED == 1
+    local windowsOn = BridgeTask.WINDOWS_ENABLED == 1
+    local curtainsOn = BridgeTask.CURTAINS_ENABLED == 1
+    local lightsOn = BridgeTask.LIGHTS_ENABLED == 1
+    if not doorsOn and not windowsOn and not curtainsOn and not lightsOn then return nil end
+    local openingsOption = jobs:addOption(tr("Openings"))
+    local openings = BridgeMenu.submenu(jobs)
+    jobs:addSubMenu(openingsOption, openings)
+    if doorsOn then
+        local doorsOption = openings:addOption(tr("Doors"))
+        local doors = BridgeMenu.submenu(openings)
+        openings:addSubMenu(doorsOption, doors)
+        local open = doors:addOption(tr("JobOpenDoors"), nil, BridgeMenu.onJobOpenDoors)
+        local close = doors:addOption(tr("JobCloseDoors"), nil, BridgeMenu.onJobCloseDoors)
+        if BridgeTask.active then open.notAvailable = true; close.notAvailable = true end
+    end
+    if windowsOn then
+        local windowsOption = openings:addOption(tr("Windows"))
+        local windows = BridgeMenu.submenu(openings)
+        openings:addSubMenu(windowsOption, windows)
+        local inCar = BridgeCar ~= nil and BridgeCar.isInside()
+        local blocked = BridgeTask.active or inCar or Bridge == nil or not Bridge.alive()
+        local openWin = windows:addOption(tr("JobOpenWindows"), nil, BridgeMenu.onJobOpenWindows)
+        local shut = windows:addOption(tr("JobCloseWindows"), nil, BridgeMenu.onJobCloseWindows)
+        if blocked then openWin.notAvailable = true; shut.notAvailable = true end
+    end
+    if curtainsOn then
+        local curtainsOption = openings:addOption(tr("Curtains"))
+        local curtains = BridgeMenu.submenu(openings)
+        openings:addSubMenu(curtainsOption, curtains)
+        local inCar = BridgeCar ~= nil and BridgeCar.isInside()
+        local blocked = BridgeTask.active or inCar or Bridge == nil or not Bridge.alive()
+        local openCur = curtains:addOption(tr("JobOpenCurtains"), nil, BridgeMenu.onJobOpenCurtains)
+        local shutCur = curtains:addOption(tr("JobCloseCurtains"), nil, BridgeMenu.onJobCloseCurtains)
+        if blocked then openCur.notAvailable = true; shutCur.notAvailable = true end
+    end
+    return openings
+end
+
+
+local function buildWorkLights(parent)
+    if BridgeTask == nil or BridgeTask.LIGHTS_ENABLED ~= 1 then return end
+    local host = parent or nil
+    if host == nil then return end
+    local lightsOption = host:addOption(tr("Lights"))
+    local lights = BridgeMenu.submenu(host)
+    host:addSubMenu(lightsOption, lights)
+    local inCar = BridgeCar ~= nil and BridgeCar.isInside()
+    local blocked = BridgeTask.active or inCar or Bridge == nil or not Bridge.alive()
+    local on = lights:addOption(tr("JobLightsOn"), nil, BridgeMenu.onJobLightsOn)
+    local off = lights:addOption(tr("JobLightsOff"), nil, BridgeMenu.onJobLightsOff)
+    if blocked then on.notAvailable = true; off.notAvailable = true end
 end
 
 
@@ -739,7 +940,8 @@ BridgeMenu.WORK_ORDERABLE = {
     { id = "loot", label = "WindowLoot", build = addLootWorkMenu },
     { id = "animals", label = "Animals", build = addAnimalMenu },
     { id = "gardening", label = "Gardening", build = addGardeningMenu },
-    { id = "doors", label = "Doors", build = buildWorkDoors },
+    { id = "doors", label = "Openings", build = buildWorkDoors },
+    { id = "lights", label = "Lights", build = buildWorkLights, parent = "doors" },
     { id = "cleanUp", label = "JobCleanUp", build = buildWorkCleanUp },
     { id = "clearPlants", label = "JobClearPlants", build = buildWorkClearPlants },
     { id = "chopTree", label = "JobChopTree", build = buildWorkChopTree },
@@ -756,12 +958,21 @@ function BridgeMenu.fillJobs(jobs, only)
     local isHidden = {}
     for i = 1, #hidden do isHidden[hidden[i]] = true end
     local order = BridgeData.workOrder(Bridge.store)
-    for i = 1, #order do
-        local id = order[i]
-        local entry = BridgeMenu.WORK_ORDERABLE_BY_ID[id]
-        if entry ~= nil and entry.build ~= nil and isHidden[id] ~= true
-                and (only == nil or only[id] == true) then
-            entry.build(jobs)
+    local built = {}
+    for pass = 1, 2 do
+        for i = 1, #order do
+            local id = order[i]
+            local entry = BridgeMenu.WORK_ORDERABLE_BY_ID[id]
+            if entry ~= nil and entry.build ~= nil and isHidden[id] ~= true
+                    and (only == nil or only[id] == true) then
+                local wantParent = entry.parent ~= nil
+                if (pass == 2) == wantParent then
+                    local host = jobs
+                    if wantParent then host = built[entry.parent] or jobs end
+                    local sub = entry.build(host)
+                    if sub ~= nil then built[id] = sub end
+                end
+            end
         end
     end
 end
@@ -770,7 +981,7 @@ end
 local function buildJobs(context, playerNum, env)
     if BridgeTask == nil or BridgeTask.ENABLED ~= 1 then return end
     local jobsOption = context:addOption(tr("Jobs"))
-    local jobs = ISContextMenu:getNew(context)
+    local jobs = BridgeMenu.submenu(context)
     context:addSubMenu(jobsOption, jobs)
     BridgeMenu.fillJobs(jobs)
 end
@@ -788,12 +999,33 @@ local function onHomeClear()
     if BridgeHome ~= nil and type(BridgeHome.confirmClear) == "function" then BridgeHome.confirmClear(BridgeData.owner()) end
 end
 
+local function onHomeSetCorpsePile(playerNum)
+    local sq = clickedSquare(BridgeMenu.clickObjects, playerNum)
+    if sq == nil then
+        local p = BridgeData.owner()
+        sq = p ~= nil and p:getCurrentSquare() or nil
+    end
+    if sq == nil then return end
+    local res = Bridge.saveCorpseSpot({ x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+    if res == "corpse spot set" then
+        pcall(function() Bridge.speak("CorpsePileSet") end)
+    end
+end
+
+local function onHomeClearCorpsePile()
+    Bridge.clearCorpseSpot()
+end
+
 local function buildHome(context, playerNum, env)
     if BridgeHome == nil then return end
     local homeOption = context:addOption(tr("Home"))
-    local home = ISContextMenu:getNew(context)
+    local home = BridgeMenu.submenu(context)
     context:addSubMenu(homeOption, home)
     home:addOption(tr("HomeSetHome"), nil, onHomeSet)
+    home:addOption(tr("HomeSetCorpsePile"), playerNum, onHomeSetCorpsePile)
+    if BridgeData.corpseSpotOf(env.st) ~= nil then
+        home:addOption(tr("HomeClearCorpsePile"), nil, onHomeClearCorpsePile)
+    end
     if BridgeData.homeOf(env.st) ~= nil then
         home:addOption(tr("HomeClear"), nil, onHomeClear)
     end
@@ -804,12 +1036,14 @@ BridgeMenu.ORDERABLE = {
     { id = "talk", label = "Talk", build = buildTalk },
     { id = "heal", label = "HealMe", build = buildHeal },
     { id = "equip", label = "WindowEquip", build = buildEquip },
-    { id = "wait", label = "MenuFollow", build = buildWait },
+    { id = "wait", label = "MenuWait", build = buildWaitOnly },
+    { id = "mind", label = "MenuComeMind", build = buildMindCome },
     { id = "actions", label = "Actions", build = buildActions },
     { id = "fight", label = "Combat", build = buildFight },
     { id = "guns", label = "GunMenu", radialOnly = true },
     { id = "torch", label = "OptTorch", build = buildTorch },
     { id = "jobs", label = "Jobs", build = buildJobs },
+    { id = "home", label = "Home", build = buildHome },
     { id = "cancel", label = "CancelTask", build = buildCancel },
 }
 
@@ -834,13 +1068,17 @@ function BridgeMenu.fill(context, playerNum, fromIcon)
         if BridgeMenu.inCarWithRed() then
             pcall(function() BridgeSocial.fillMenu(context, tr) end)
             if BridgeCar.isInside() then
-                local heal = context:addOption(tr("HealMe"), nil, BridgeMenu.onHeal)
-                local dead = false
-                pcall(function()
-                    local red = BridgeData.owner()
-                    dead = red ~= nil and red:isDead() == true
-                end)
-                if BridgeHeal == nil or BridgeHeal.active or dead then heal.notAvailable = true end
+                local okay = BridgeHeal == nil or type(BridgeHeal.treatable) ~= "function"
+                    or BridgeHeal.treatable(BridgeData.owner())
+                if okay then
+                    local heal = context:addOption(tr("HealMe"), nil, BridgeMenu.onHeal)
+                    local dead = false
+                    pcall(function()
+                        local red = BridgeData.owner()
+                        dead = red ~= nil and red:isDead() == true
+                    end)
+                    if BridgeHeal == nil or BridgeHeal.active or dead then heal.notAvailable = true end
+                end
             end
         end
         return
@@ -858,8 +1096,10 @@ function BridgeMenu.fill(context, playerNum, fromIcon)
             entry.build(context, playerNum, env)
         end
     end
+    local bathing = BridgeTask ~= nil and BridgeTask.active == true
+        and (BridgeTask.kind == "bath" or BridgeTask.kind == "shower")
     if BridgeShower ~= nil and BridgeShower.hasPreShower ~= nil and BridgeShower.hasPreShower()
-            and not (BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "shower") then
+            and not bathing then
         local label = getText("IGUI_NotAlone_GetDressed")
         if label == nil or label == "" or label == "IGUI_NotAlone_GetDressed" then label = "Get dressed" end
         context:addOption(label, nil, BridgeMenu.onGetDressed)
@@ -1001,6 +1241,28 @@ function BridgeMenu.onButtonMenu(panel, button)
     local x = panel:getAbsoluteX() + button:getRight() + 4
     local y = panel:getAbsoluteY() + button:getY()
     local context = ISContextMenu.get(playerNum, x, y)
+    if BridgeMeet ~= nil and type(BridgeMeet.unjoined) == "function" and BridgeMeet.unjoined()
+        and BridgeReport ~= nil and type(BridgeReport.generate) == "function" then
+        local label = tr("ReportMenuButton")
+        if type(label) ~= "string" or label == "" or label == "ReportMenuButton" or label == "IGUI_NotAlone_ReportMenuButton" then
+            label = "Generate bug report"
+        end
+        local option = context:addOption(label, nil, BridgeMenu.onReport)
+        if option ~= nil then
+            local tip = nil
+            if ISWorldObjectContextMenu ~= nil and type(ISWorldObjectContextMenu.addToolTip) == "function" then
+                tip = ISWorldObjectContextMenu.addToolTip()
+            elseif ISToolTip ~= nil then
+                tip = ISToolTip:new()
+                tip:initialise()
+            end
+            if tip ~= nil then
+                tip:setName(label)
+                tip.description = tr("ReportMenuTip")
+                option.toolTip = tip
+            end
+        end
+    end
     BridgeMenu.fill(context, playerNum, true)
 end
 
@@ -1375,7 +1637,7 @@ function BridgeMenu.onWorldMenu(playerNum, context, worldobjects, test)
     if not ok or not yes then return end
     BridgeMenu.clickObjects = worldobjects
     local option = context:addOptionOnTop(name())
-    local sub = ISContextMenu:getNew(context)
+    local sub = BridgeMenu.submenu(context)
     context:addSubMenu(option, sub)
     BridgeMenu.fill(sub, playerNum)
 end
@@ -1424,7 +1686,7 @@ local function bedUnder(worldobjects)
         if o ~= nil then
             local isBed = false
             pcall(function()
-                isBed = BridgeTask ~= nil and BridgeTask.sitIsRealBed ~= nil and BridgeTask.sitIsRealBed(o) == true
+                isBed = BridgeTask ~= nil and BridgeTask.layTarget ~= nil and BridgeTask.layTarget(o) == true
             end)
             if isBed then
                 if e ~= nil then e.bed = o end
@@ -1589,6 +1851,48 @@ function BridgeMenu.onJobCloseDoors()
     BridgeWorkSelect.begin(BridgeData.owner(), "closeDoors")
 end
 
+function BridgeMenu.onJobOpenWindows()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "openWindows")
+end
+
+function BridgeMenu.onJobCloseWindows()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "closeWindows")
+end
+
+function BridgeMenu.onJobOpenCurtains()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "openCurtains")
+end
+
+function BridgeMenu.onJobCloseCurtains()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "closeCurtains")
+end
+
+function BridgeMenu.onJobLightsOn()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "lightsOn")
+end
+
+function BridgeMenu.onJobLightsOff()
+    if BridgeTask == nil or BridgeWorkSelect == nil then return end
+    if not Bridge.alive() then return end
+    if BridgeCar ~= nil and BridgeCar.isInside() then return end
+    BridgeWorkSelect.begin(BridgeData.owner(), "lightsOff")
+end
+
 function BridgeMenu.onJobHarvestCrops()
     if BridgeTask == nil or BridgeWorkSelect == nil then return end
     if BridgeGardening == nil then return end
@@ -1682,6 +1986,13 @@ function BridgeMenu.cancelEntry()
         key = "CancelExercise"
     elseif task and BridgeTask.kind == "shower" then
         key = "CancelShower"
+    elseif task and BridgeTask.kind == "bath" then
+        key = "CancelBath"
+    elseif task and BridgeTask.kind == "read" then
+        key = "CancelReading"
+    end
+    if key == "CancelTask" and Bridge ~= nil and Bridge.mode == "home" then
+        key = "CancelCurrentJob"
     end
     return { key = key, handler = BridgeMenu.onCancelTask }
 end
@@ -1713,14 +2024,14 @@ function BridgeMenu.onJobsMenu(playerNum, context, worldobjects, test)
     if not present() then return end
     if context:getOptionFromName(name()) ~= nil then return end
     local option = context:addOptionOnTop(name())
-    local sub = ISContextMenu:getNew(context)
+    local sub = BridgeMenu.submenu(context)
     context:addSubMenu(option, sub)
     if BridgeMenu.SHOW_STATUS then
         local status = sub:addOption(BridgeMenu.status(true))
         status.isDisabled = true
     end
     local jobsOption = sub:addOption(tr("Jobs"))
-    local jobs = ISContextMenu:getNew(sub)
+    local jobs = BridgeMenu.submenu(sub)
     sub:addSubMenu(jobsOption, jobs)
     BridgeMenu.fillJobs(jobs)
     BridgeMenu.addCancelTask(sub)
@@ -1757,7 +2068,7 @@ local function rinMenuForName(context, nm)
     end
     if exists ~= nil then return nil end
     local rinOpt = sub:addOption(name())
-    local rinMenu = ISContextMenu:getNew(sub)
+    local rinMenu = BridgeMenu.submenu(sub)
     sub:addSubMenu(rinOpt, rinMenu)
     return rinMenu
 end
@@ -1823,13 +2134,24 @@ local function rinInObject(context, obj)
     return nil
 end
 
-local function addInObject(context, obj, label, target, fn)
+local function choresBusy()
+    if Bridge == nil or Bridge.mode ~= "home" then return false end
+    if BridgeChores == nil or type(BridgeChores.isArmed) ~= "function" then return false end
+    local armed = false
+    pcall(function() armed = BridgeChores.isArmed() == true end)
+    return armed
+end
+BridgeMenu.choresBusy = choresBusy
+
+local function addInObject(context, obj, label, target, fn, allowInChores)
     local menu = rinInObject(context, obj)
     if menu == nil then return nil end
     local existing = nil
     pcall(function() existing = menu:getOptionFromName(label) end)
     if existing ~= nil then return existing end
-    return menu:addOption(label, target, fn)
+    local opt = menu:addOption(label, target, fn)
+    if allowInChores ~= true and choresBusy() then opt.notAvailable = true end
+    return opt
 end
 
 local function rinTopMenu(context)
@@ -1842,7 +2164,7 @@ local function rinTopMenu(context)
     end
     if sub ~= nil then return sub end
     if parent == nil then parent = context:addOptionOnTop(label) end
-    sub = ISContextMenu:getNew(context)
+    sub = BridgeMenu.submenu(context)
     context:addSubMenu(parent, sub)
     return sub
 end
@@ -1937,8 +2259,8 @@ function BridgeMenu.onAnimalMenu(playerNum, context, animalsList, test)
     end
 end
 
-local function addCompanion(context, obj, label, target, fn)
-    return addInObject(context, obj, label, target, fn)
+local function addCompanion(context, obj, label, target, fn, allowInChores)
+    return addInObject(context, obj, label, target, fn, allowInChores)
 end
 
 function BridgeMenu.onTreeMenu(playerNum, context, worldobjects, test)
@@ -1957,7 +2279,7 @@ function BridgeMenu.onTreeMenu(playerNum, context, worldobjects, test)
     if not ok then cut.notAvailable = true end
     if BridgeTask ~= nil and BridgeTask.ENABLED == 1 and BridgeTask.TREECUTTING_ENABLED == 1 then
         local jobsOption = sub:addOption(tr("Jobs"))
-        local jobs = ISContextMenu:getNew(sub)
+        local jobs = BridgeMenu.submenu(sub)
         sub:addSubMenu(jobsOption, jobs)
         BridgeMenu.fillJobs(jobs, { loot = true, gardening = true, chopTree = true })
     end
@@ -2006,7 +2328,7 @@ function BridgeMenu.onCropMenu(playerNum, context, worldobjects, test)
         end
         if plantMenu == nil then
             parent = context:addOptionOnTop(label)
-            plantMenu = ISContextMenu:getNew(context)
+            plantMenu = BridgeMenu.submenu(context)
             context:addSubMenu(parent, plantMenu)
         end
         sub = rinTopMenu(plantMenu)
@@ -2133,7 +2455,7 @@ local function pryDoorAtObject(o)
         if not isDoor then return end
         local closed, locked, bar = false, false, false
         pcall(function() closed = not o:IsOpen() end)
-        pcall(function() locked = o:isLocked() or o:isLockedByKey() end)
+        locked = BridgeDoors ~= nil and BridgeDoors.isLockedAny(o) or false
         pcall(function() bar = o:isBarricaded() end)
         if closed and locked and not bar then door = o end
     end)
@@ -2180,8 +2502,95 @@ end
 
 function BridgeMenu.onPryOpen(target)
     if BridgeTask == nil or target == nil then return end
-    local res = BridgeTask.start("pryDoor", { { x = target.x, y = target.y, z = target.z } })
+    local res = BridgeTask.start("pryDoor", { target })
     log("pry open from menu: " .. tostring(res))
+end
+
+local PRY_DOOR_IDS = { "DoorFrontLeft", "DoorFrontRight", "DoorRearLeft", "DoorRearRight", "DoorMiddleLeft", "DoorMiddleRight" }
+
+local function pryablePart(part)
+    if part == nil then return false end
+    local id = nil
+    pcall(function() id = part:getId() end)
+    if id == "EngineDoor" then return false end
+    local door = nil
+    pcall(function() door = part:getDoor() end)
+    if door == nil then return false end
+    local hasItem = false
+    pcall(function() hasItem = part:getInventoryItem() ~= nil end)
+    if not hasItem then return false end
+    local open, locked = true, false
+    pcall(function() open = door:isOpen() end)
+    pcall(function() locked = door:isLocked() end)
+    return (not open) and locked
+end
+
+function BridgeMenu.pryVehicleTarget(playerObj)
+    if playerObj == nil then return nil end
+    local vehicle = nil
+    pcall(function()
+        if ISVehicleMenu ~= nil and type(ISVehicleMenu.getVehicleToInteractWith) == "function" then
+            vehicle = ISVehicleMenu.getVehicleToInteractWith(playerObj)
+        end
+    end)
+    if vehicle == nil then
+        pcall(function() vehicle = IsoObjectPicker.Instance:PickVehicle(getMouseXScaled(), getMouseYScaled()) end)
+    end
+    if vehicle == nil then return nil end
+    local part = nil
+    pcall(function() part = vehicle:getUseablePart(playerObj) end)
+    if not pryablePart(part) then
+        part = nil
+        for _, id in ipairs(PRY_DOOR_IDS) do
+            local p = nil
+            pcall(function() p = vehicle:getPartById(id) end)
+            if pryablePart(p) then part = p break end
+        end
+    end
+    if part == nil then return nil end
+    local sq = nil
+    pcall(function() sq = vehicle:getSquare() end)
+    if sq == nil then return nil end
+    return { x = sq:getX(), y = sq:getY(), z = sq:getZ(),
+             v = vehicle:getId(), part = part:getId() }, vehicle, part
+end
+
+function BridgeMenu.pryVehicleSlice(playerObj)
+    if BridgeMenu.pryWheelOff == true then return end
+    if playerObj == nil or playerObj:getVehicle() ~= nil then return end
+    if Bridge == nil or Bridge.store == nil or not present() then return end
+    if BridgeTask == nil or BridgeTask.ENABLED ~= 1 or BridgeTask.PRY_ENABLED ~= 1 then return end
+    local target = BridgeMenu.pryVehicleTarget(playerObj)
+    if target == nil then return end
+    local menu = getPlayerRadialMenu(playerObj:getPlayerNum())
+    if menu == nil or menu:isEmpty() == true then return end
+    local crowbar = nil
+    pcall(function() crowbar = BridgeTask.findCrowbar(Bridge.body) end)
+    local icon = nil
+    if crowbar ~= nil then
+        pcall(function() icon = crowbar:getTex() end)
+    end
+    if icon == nil then
+        pcall(function() icon = getTexture("media/textures/weapons/1handed/Crowbar.png") end)
+    end
+    if icon == nil then
+        pcall(function() icon = getTexture("media/textures/RadialMenu/WorkDoorSubmenu.png") end)
+    end
+    if icon == nil then return end
+    local hasTool = crowbar ~= nil
+    local label = tr("PryOpen")
+    pcall(function() label = name() .. ": " .. tr("PryOpen") end)
+    if not hasTool then
+        menu:addSlice(label, icon, function()
+            pcall(function() Bridge.speakText(tr("Need_Crowbar")) end)
+        end)
+        return
+    end
+    if BridgeTask.active then
+        menu:addSlice(label, icon, nil)
+        return
+    end
+    menu:addSlice(label, icon, BridgeMenu.onPryOpen, target)
 end
 
 function BridgeMenu.onPryMenu(playerNum, context, worldobjects, test)
@@ -2189,24 +2598,30 @@ function BridgeMenu.onPryMenu(playerNum, context, worldobjects, test)
     if playerNum ~= nil and playerNum ~= 0 then return end
     if BridgeTask == nil or BridgeTask.ENABLED ~= 1 or BridgeTask.PRY_ENABLED ~= 1 then return end
     if not present() then return end
-    local door = doorUnder(worldobjects)
-    if door == nil then return end
-    if BridgeDoors ~= nil and BridgeLog ~= nil and BridgeLog.on() then
-        print("[BridgeDoors] pry " .. tostring(BridgeDoors.keyInfo(door, Bridge.body)))
-    end
-    local keyed = false
-    pcall(function() keyed = BridgeDoors ~= nil and BridgeDoors.hasKey(door, Bridge.body, true) == true end)
-    if keyed then return end
-    local sq = nil
-    pcall(function() sq = door:getSquare() end)
-    if sq == nil then return end
-    local target = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
-    local opt = addCompanion(context, door, tr("PryOpen"), target, BridgeMenu.onPryOpen)
-    if opt == nil then return end
+
     local hasTool = false
     pcall(function() hasTool = BridgeTask.findCrowbar(Bridge.body) ~= nil end)
-    if not hasTool or BridgeTask.active then opt.notAvailable = true end
-    if not hasTool then tip(opt, tr("Need_Crowbar")) end
+
+    local door = doorUnder(worldobjects)
+    if door ~= nil then
+        if BridgeDoors ~= nil and BridgeLog ~= nil and BridgeLog.on() then
+            print("[BridgeDoors] pry " .. tostring(BridgeDoors.keyInfo(door, Bridge.body)))
+        end
+        local keyed = false
+        pcall(function() keyed = BridgeDoors ~= nil and BridgeDoors.hasKey(door, Bridge.body, true) == true end)
+        if not keyed then
+            local sq = nil
+            pcall(function() sq = door:getSquare() end)
+            if sq ~= nil then
+                local target = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
+                local opt = addCompanion(context, door, tr("PryOpen"), target, BridgeMenu.onPryOpen)
+                if opt ~= nil then
+                    if not hasTool or BridgeTask.active then opt.notAvailable = true end
+                    if not hasTool then tip(opt, tr("Need_Crowbar")) end
+                end
+            end
+        end
+    end
 end
 
 local GENERIC_LOOT_ICON = "media/textures/WorldItems/CrateBasic.png"
@@ -2303,7 +2718,7 @@ function BridgeMenu.onDepositMenu(playerNum, context, worldobjects, test)
             if BridgeTask.active then mopt.notAvailable = true end
         elseif #homeTargets > 1 then
             local mopt = sub:addOption(tr("MarkStorageMenu"))
-            local menu = ISContextMenu:getNew(sub)
+            local menu = BridgeMenu.submenu(sub)
             sub:addSubMenu(mopt, menu)
             local seenTypes = {}
             for i = 1, #homeTargets do
@@ -2426,6 +2841,34 @@ function BridgeMenu.onSitStandUp()
     if BridgeTask ~= nil and BridgeTask.sitStandUp ~= nil then BridgeTask.sitStandUp() end
 end
 
+function BridgeMenu.onSitSleep()
+    if BridgeTask ~= nil and BridgeTask.sitSleepStart ~= nil then BridgeTask.sitSleepStart(Bridge.body) end
+end
+
+function BridgeMenu.onSitWake()
+    if BridgeTask ~= nil and BridgeTask.sitSleepStop ~= nil then BridgeTask.sitSleepStop(Bridge.body) end
+end
+
+function BridgeMenu.onSitTogether(target)
+    if BridgeTask == nil or target == nil then return end
+    local red = BridgeData.owner()
+    target.together = true
+    target.waitPlayer = false
+    target.playerAfter = red ~= nil and not red:isSittingOnFurniture()
+    local res = BridgeTask.start("sit", { target })
+    log("sit together from menu: " .. tostring(res))
+end
+
+function BridgeMenu.onLayTogether(target)
+    if BridgeTask == nil or target == nil then return end
+    local red = BridgeData.owner()
+    target.together = true
+    target.waitPlayer = false
+    target.playerAfter = red ~= nil and not red:isOnBed()
+    local res = BridgeTask.start("lay", { target })
+    log("lay together from menu: " .. tostring(res))
+end
+
 function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     if test or Bridge == nil or Bridge.store == nil then return end
     if playerNum ~= nil and playerNum ~= 0 then return end
@@ -2435,7 +2878,16 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     if seat == nil then return end
 
     if BridgeTask.isSeated ~= nil and BridgeTask.isSeated() then
-        addCompanion(context, seat, tr("StandUp"), nil, BridgeMenu.onSitStandUp)
+        addCompanion(context, seat, tr("StandUp"), nil, BridgeMenu.onSitStandUp, true)
+        local isCouch = false
+        pcall(function() isCouch = BridgeTask.layTarget ~= nil and BridgeTask.layTarget(seat) == true end)
+        if not isCouch then
+            if BridgeTask.sitSleep == true then
+                addCompanion(context, seat, tr("Wake"), nil, BridgeMenu.onSitWake, true)
+            else
+                addCompanion(context, seat, tr("Sleep"), nil, BridgeMenu.onSitSleep, true)
+            end
+        end
         if BridgeTask.READ_TEST == true and BridgeTask.sitRead then
             addCompanion(context, seat, "Stop reading (test)", nil, BridgeMenu.onSitReadStop)
         end
@@ -2443,7 +2895,7 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     end
 
     if BridgeTask.active and BridgeTask.kind == "sit" then
-        addCompanion(context, seat, tr("CancelTask"), nil, BridgeMenu.onCancelTask)
+        addCompanion(context, seat, tr("CancelTask"), nil, BridgeMenu.onCancelTask, true)
         return
     end
 
@@ -2460,6 +2912,43 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
     pcall(function()
         if BridgeTask.seatTaken({ obj = seat }, Bridge.body) then opt.notAvailable = true end
     end)
+    local together = nil
+    pcall(function() together = BridgeTask.seatTogetherInfo(Bridge.body, seat) end)
+    if together ~= nil then
+        local red = BridgeData.owner()
+        local seated = false
+        if red ~= nil then pcall(function() seated = red:isSittingOnFurniture() == true end) end
+        local need = seated and 1 or 2
+        if together.count >= need then
+            local tTarget = { obj = seat, x = targets[1].x, y = targets[1].y, z = targets[1].z }
+            local tOpt = addCompanion(context, seat, tr("SitTogether"), tTarget, BridgeMenu.onSitTogether)
+            if tOpt ~= nil then
+                local why = nil
+                if red == nil then
+                    why = "TogetherElsewhere"
+                else
+                    local alive, inVeh, asleep = true, false, false
+                    pcall(function() alive = red:isDead() ~= true end)
+                    pcall(function() inVeh = red:getVehicle() ~= nil end)
+                    pcall(function() asleep = red:isAsleep() == true end)
+                    if not alive or inVeh or asleep then
+                        why = "TogetherElsewhere"
+                    elseif math.abs(red:getZ() - targets[1].z) > 0.5 then
+                        why = "TogetherFar"
+                    elseif seated and not red:isSitOnFurnitureObject(seat) then
+                        why = "TogetherElsewhere"
+                    elseif red:isOnBed() then
+                        why = "TogetherElsewhere"
+                    end
+                end
+                if why ~= nil then
+                    tOpt.notAvailable = true
+                    tip(tOpt, tr(why))
+                end
+                if not ok or BridgeTask.active then tOpt.notAvailable = true end
+            end
+        end
+    end
     if BridgeTask.READ_TEST == true then
         local readTargets = { { obj = seat, x = targets[1].x, y = targets[1].y, z = targets[1].z, read = true } }
         local readOpt = addCompanion(context, seat, "Sit + read (test)", readTargets, BridgeMenu.onSitReadThis)
@@ -2469,6 +2958,48 @@ function BridgeMenu.onSitMenu(playerNum, context, worldobjects, test)
                 if BridgeTask.seatTaken({ obj = seat }, Bridge.body) then readOpt.notAvailable = true end
             end)
         end
+    end
+end
+
+function BridgeMenu.onClimbLadder(targets)
+    if BridgeTask == nil or targets == nil or #targets == 0 then return end
+    local res = BridgeTask.start("climbLadder", targets)
+    log("climb ladder from menu: " .. tostring(res))
+end
+
+function BridgeMenu.onLadderMenu(playerNum, context, worldobjects, test)
+    if test or Bridge == nil or Bridge.store == nil then return end
+    if playerNum ~= nil and playerNum ~= 0 then return end
+    if BridgeTask == nil or BridgeTask.ENABLED ~= 1 or BridgeTask.LADDER_ENABLED ~= 1 then return end
+    if not present() then return end
+    local sq, upLadder, downLadder = BridgeLadder.square(worldobjects)
+    if sq == nil then return end
+    local sub = BridgeMenu.rinTopMenu(context)
+    if sub == nil then return end
+    if BridgeTask.active and BridgeTask.kind == "climbLadder" then
+        BridgeMenu.addCancelTask(sub)
+        return
+    end
+    if sub:getOptionFromName(tr("ClimbLadder")) ~= nil then return end
+    local cell = getCell()
+    local route, ladder, down = nil, nil, false
+    pcall(function() route = BridgeLadder.route(cell, upLadder, false) end)
+    if route ~= nil then
+        ladder = upLadder
+    else
+        pcall(function() route = BridgeLadder.route(cell, downLadder, true) end)
+        if route ~= nil then
+            ladder = downLadder
+            down = true
+        end
+    end
+    local targets = { { x = sq:getX(), y = sq:getY(), z = sq:getZ(),
+        ladder = ladder or upLadder or downLadder, down = down } }
+    local opt = sub:addOption(tr("ClimbLadder"), targets, BridgeMenu.onClimbLadder)
+    local owner = BridgeData.owner()
+    local playerClimbing = owner ~= nil and Bridge.climbSignal(owner) ~= nil
+    if BridgeTask.active or not Bridge.drivable() or route == nil or playerClimbing then
+        opt.notAvailable = true
     end
 end
 
@@ -2489,6 +3020,39 @@ function BridgeMenu.onLaySleep()
     if BridgeTask ~= nil and BridgeTask.layToggleSleep ~= nil then BridgeTask.layToggleSleep() end
 end
 
+local function bedDesignation(context, bed)
+    if BridgeTask == nil or BridgeTask.sitIsRealBed == nil then return end
+    if BridgeTask.sitIsRealBed(bed) ~= true then return end
+    local bs = nil
+    pcall(function() bs = bed:getSquare() end)
+    if bs == nil then return end
+    local herBed = nil
+    pcall(function() herBed = Bridge.bedObject() end)
+    local isHerBed = false
+    if herBed ~= nil then
+        local hs = nil
+        pcall(function() hs = herBed:getSquare() end)
+        if hs ~= nil then
+            isHerBed = hs:getX() == bs:getX() and hs:getY() == bs:getY() and hs:getZ() == bs:getZ()
+        end
+    end
+    if not isHerBed then
+        addCompanion(context, bed, tr("SetBed", name()), nil, function()
+            if Bridge.setBed(bed) == true then Bridge.speak("BedSet") end
+        end)
+    else
+        local her = addCompanion(context, bed, tr("HerBed", name()), nil, function() end)
+        if her ~= nil then
+            her.notAvailable = true
+            tip(her, tr("HerBedTip"))
+        end
+        addCompanion(context, bed, tr("ClearBed", name()), nil, function()
+            Bridge.clearBed()
+            Bridge.speak("BedCleared")
+        end)
+    end
+end
+
 function BridgeMenu.onLayMenu(playerNum, context, worldobjects, test)
     if test or Bridge == nil or Bridge.store == nil then return end
     if playerNum ~= nil and playerNum ~= 0 then return end
@@ -2498,15 +3062,17 @@ function BridgeMenu.onLayMenu(playerNum, context, worldobjects, test)
     if bed == nil then return end
 
     if BridgeTask.isLying ~= nil and BridgeTask.isLying() then
-        addCompanion(context, bed, tr("GetUp"), nil, BridgeMenu.onLayGetUp)
+        addCompanion(context, bed, tr("GetUp"), nil, BridgeMenu.onLayGetUp, true)
         local asleep = false
         pcall(function() asleep = BridgeTask.laySleep == true end)
-        addCompanion(context, bed, tr(asleep and "Wake" or "Sleep"), nil, BridgeMenu.onLaySleep)
+        addCompanion(context, bed, tr(asleep and "Wake" or "Sleep"), nil, BridgeMenu.onLaySleep, true)
+        bedDesignation(context, bed)
         return
     end
 
     if BridgeTask.active and BridgeTask.kind == "lay" then
-        addCompanion(context, bed, tr("CancelTask"), nil, BridgeMenu.onCancelTask)
+        addCompanion(context, bed, tr("CancelTask"), nil, BridgeMenu.onCancelTask, true)
+        bedDesignation(context, bed)
         return
     end
 
@@ -2517,7 +3083,14 @@ function BridgeMenu.onLayMenu(playerNum, context, worldobjects, test)
         local sq = bed:getSquare()
         if sq ~= nil then targets[1].x, targets[1].y, targets[1].z = sq:getX(), sq:getY(), sq:getZ() end
     end)
-    local opt = addCompanion(context, bed, tr("Lay"), targets, BridgeMenu.onLayThis)
+    local layKey = "Lay"
+    pcall(function()
+        if BridgeTask.layTarget ~= nil and BridgeTask.layTarget(bed) == true
+                and BridgeTask.sitIsRealBed ~= nil and BridgeTask.sitIsRealBed(bed) ~= true then
+            layKey = "LayCouch"
+        end
+    end)
+    local opt = addCompanion(context, bed, tr(layKey), targets, BridgeMenu.onLayThis)
     if opt == nil then return end
     if not ok or BridgeTask.active then opt.notAvailable = true end
     local occupied = false
@@ -2533,6 +3106,44 @@ function BridgeMenu.onLayMenu(playerNum, context, worldobjects, test)
         opt.notAvailable = true
         tip(opt, tr("LayPlayerOn"))
     end
+    local together = nil
+    pcall(function() together = BridgeTask.bedTogetherInfo(Bridge.body, bed) end)
+    if together ~= nil and BridgeTask.sitIsRealBed ~= nil and BridgeTask.sitIsRealBed(bed) then
+        local red = BridgeData.owner()
+        local onBed = false
+        if red ~= nil then pcall(function() onBed = red:isOnBed() == true end) end
+        local need = onBed and 1 or 2
+        if together.count >= need then
+            local tTarget = { obj = bed, x = targets[1].x, y = targets[1].y, z = targets[1].z }
+            local tOpt = addCompanion(context, bed, tr("LayTogether"), tTarget, BridgeMenu.onLayTogether)
+            if tOpt ~= nil then
+                local why = nil
+                if red == nil then
+                    why = "TogetherElsewhere"
+                else
+                    local alive, inVeh, asleep = true, false, false
+                    pcall(function() alive = red:isDead() ~= true end)
+                    pcall(function() inVeh = red:getVehicle() ~= nil end)
+                    pcall(function() asleep = red:isAsleep() == true end)
+                    if not alive or inVeh or asleep then
+                        why = "TogetherElsewhere"
+                    elseif math.abs(red:getZ() - targets[1].z) > 0.5 then
+                        why = "TogetherFar"
+                    elseif onBed and not BridgeTask.playerOnBedPart(red, bed) then
+                        why = "TogetherElsewhere"
+                    elseif red:isSittingOnFurniture() then
+                        why = "TogetherElsewhere"
+                    end
+                end
+                if why ~= nil then
+                    tOpt.notAvailable = true
+                    tip(tOpt, tr(why))
+                end
+                if not ok or BridgeTask.active then tOpt.notAvailable = true end
+            end
+        end
+    end
+    bedDesignation(context, bed)
 end
 
 local function waterUnder(worldobjects, playerNum)
@@ -2583,6 +3194,17 @@ function BridgeMenu.onWashSinkThis(sink, scope)
         { { x = sq:getX(), y = sq:getY(), z = sq:getZ() } }, nil,
         { sink = sink, scope = scope })
     log("wash sink from menu: " .. tostring(res) .. " scope=" .. tostring(scope))
+end
+
+function BridgeMenu.onBrushTeethThis(sink)
+    if BridgeTask == nil or sink == nil then return end
+    local sq = nil
+    pcall(function() sq = sink:getSquare() end)
+    if sq == nil then return end
+    local res = BridgeTask.start("brushTeeth",
+        { { x = sq:getX(), y = sq:getY(), z = sq:getZ() } }, nil,
+        { sink = sink })
+    log("brush teeth from menu: " .. tostring(res))
 end
 
 local function washObjectName(sink)
@@ -2663,7 +3285,7 @@ local function addFillActions(menu, sink)
         if #list == 0 and not busy then tip(fillOpt, tr("Say_JobFillNothing")) end
         return
     end
-    local containerMenu = ISContextMenu:getNew(menu)
+    local containerMenu = BridgeMenu.submenu(menu)
     menu:addSubMenu(fillOpt, containerMenu)
     if #list >= 1 then
         containerMenu:addOption(getText("ContextMenu_FillAll"), sink, BridgeMenu.onFillThis, list, nil)
@@ -2679,7 +3301,7 @@ local function addFillActions(menu, sink)
         if #g > 1 then
             local typeOpt = containerMenu:addOption(nm .. " (" .. #g .. ")", nil, nil)
             pcall(function() typeOpt.itemForTexture = first end)
-            local typeMenu = ISContextMenu:getNew(containerMenu)
+            local typeMenu = BridgeMenu.submenu(containerMenu)
             containerMenu:addSubMenu(typeOpt, typeMenu)
             typeMenu:addOption(getText("ContextMenu_FillOne"), sink, BridgeMenu.onFillThis, nil, first)
             typeMenu:addOption(getText("ContextMenu_FillAll"), sink, BridgeMenu.onFillThis, g, nil)
@@ -2740,6 +3362,45 @@ function BridgeMenu.addShowerAction(menu, showerObj)
 end
 
 
+local function bathLabel()
+    local text = getText("IGUI_NotAlone_BathTake")
+    if text == nil or text == "" or text == "IGUI_NotAlone_BathTake" then text = "Take a bath" end
+    return text
+end
+
+
+function BridgeMenu.onBathThis(faucetObj, tubObj, sink)
+    if BridgeTask == nil or BridgeBath == nil then return end
+    local res = nil
+    pcall(function() res = BridgeBath.startBath(faucetObj, tubObj, sink) end)
+    log("bath from menu: " .. tostring(res))
+end
+
+
+function BridgeMenu.addBathAction(menu, faucetObj, sink)
+    if menu == nil or faucetObj == nil then return end
+    local tub = nil
+    pcall(function() tub = BridgeBath.tubOf(faucetObj) end)
+    local opt = menu:addOption(bathLabel(), faucetObj, function(obj) BridgeMenu.onBathThis(obj, tub, sink) end)
+    if BridgeTask ~= nil and BridgeTask.active then
+        opt.notAvailable = true
+    else
+        local cd = 0
+        pcall(function() cd = BridgeShower.bathCooldownLeft(nil) end)
+        if cd ~= nil and cd > 0 then
+            opt.notAvailable = true
+            tip(opt, string.format("She only bathes once a day (%.0fh left).", cd))
+        elseif BridgeShower ~= nil and BridgeShower.occupied ~= nil and BridgeShower.occupied(tub or faucetObj) then
+            opt.notAvailable = true
+            tip(opt, "The bath is already in use.")
+        elseif not BridgeBath.bathUsable(faucetObj) then
+            opt.notAvailable = true
+            tip(opt, "The bath has no water.")
+        end
+    end
+end
+
+
 function BridgeMenu.onGetDressed()
     if BridgeShower == nil then return end
     local res = nil
@@ -2750,6 +3411,32 @@ end
 
 function BridgeMenu.addRinActions(menu, sink)
     local busy = BridgeTask ~= nil and BridgeTask.active
+    local brushOk = false
+    pcall(function() brushOk = BridgeTask ~= nil and BridgeTask.brushSinkOk ~= nil and BridgeTask.brushSinkOk(sink) == true end)
+    local brushOpt = menu:addOption("Brush teeth", sink, BridgeMenu.onBrushTeethThis)
+    if brushOpt ~= nil then
+        local hasBrush = false
+        pcall(function() hasBrush = BridgeTask.brushItem ~= nil and BridgeTask.brushItem(Bridge.body) ~= nil end)
+        local water = 0
+        pcall(function() water = BridgeWash ~= nil and BridgeWash.waterUnits ~= nil and BridgeWash.waterUnits(sink) or 0 end)
+        local ready = true
+        pcall(function() ready = BridgeTask.brushReady == nil or BridgeTask.brushReady() end)
+        if busy then
+            brushOpt.notAvailable = true
+        elseif not ready then
+            brushOpt.notAvailable = true
+            tip(brushOpt, tr("Say_BrushedRecently"))
+        elseif not brushOk then
+            brushOpt.notAvailable = true
+            tip(brushOpt, tr("Say_SinkCantUse"))
+        elseif not hasBrush then
+            brushOpt.notAvailable = true
+            tip(brushOpt, tr("Say_NoToothbrush"))
+        elseif water < 1 then
+            brushOpt.notAvailable = true
+            tip(brushOpt, tr("Say_NoWater"))
+        end
+    end
     local selfOpt = menu:addOption(tr("WashSelf"), sink, BridgeMenu.onWashSinkThis, "self")
     local invOpt = menu:addOption(tr("WashInventory"), sink, BridgeMenu.onWashSinkThis, "inventory")
     if busy or not washScopeReady("self") then
@@ -2796,7 +3483,7 @@ function BridgeMenu.onWashSinkMenu(playerNum, context, worldobjects, test)
             pcall(function() exists = sub:getOptionFromName(name()) end)
             if exists == nil then
                 local rinOpt = sub:addOption(name())
-                rinMenu = ISContextMenu:getNew(sub)
+                rinMenu = BridgeMenu.submenu(sub)
                 sub:addSubMenu(rinOpt, rinMenu)
             end
         end
@@ -2898,7 +3585,7 @@ function BridgeMenu.onTroughMenu(playerNum, context, worldobjects, test)
         if rinOpt == nil then
             pcall(function()
                 rinOpt = sub:addOption(name())
-                local rinSub = ISContextMenu:getNew(sub)
+                local rinSub = BridgeMenu.submenu(sub)
                 sub:addSubMenu(rinOpt, rinSub)
                 rin = rinSub
             end)
@@ -2956,7 +3643,7 @@ function BridgeMenu.onHutchMenu(playerNum, context, worldobjects, test)
         if rinOpt == nil then
             pcall(function()
                 rinOpt = sub:addOption(name())
-                local rinSub = ISContextMenu:getNew(sub)
+                local rinSub = BridgeMenu.submenu(sub)
                 sub:addSubMenu(rinOpt, rinSub)
                 rin = rinSub
             end)
@@ -3003,14 +3690,14 @@ local function onCarDoorMenu(playerNum, context, worldobjects, test)
     if red == nil or not BridgeCar.withRed(red) then return end
     if context:getOptionFromName(name()) ~= nil then return end
     local option = context:addOptionOnTop(name())
-    local sub = ISContextMenu:getNew(context)
+    local sub = BridgeMenu.submenu(context)
     context:addSubMenu(option, sub)
     if BridgeTask.active and BridgeTask.fromCar then
         BridgeMenu.addCancelTask(sub)
         return
     end
     local jobsOption = sub:addOption(tr("Jobs"))
-    local jobs = ISContextMenu:getNew(sub)
+    local jobs = BridgeMenu.submenu(sub)
     sub:addSubMenu(jobsOption, jobs)
     BridgeMenu.fillJobs(jobs, { doors = true })
 end
@@ -3022,6 +3709,7 @@ Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onCropMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onLootMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onDepositMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onSitMenu)
+Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onLadderMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onLayMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onPryMenu)
 Events.OnFillWorldObjectContextMenu.Add(BridgeMenu.onWashSinkMenu)
@@ -3035,6 +3723,31 @@ end
 Events.OnFillWorldObjectContextMenu.Add(function(playerNum, context, worldobjects, test)
     if Bridge ~= nil and Bridge.claimMenuFix ~= nil then pcall(Bridge.claimMenuFix, playerNum, context, worldobjects, test) end
 end)
+
+pcall(function() require "Vehicles/ISUI/ISVehicleMenu" end)
+
+function BridgeMenu.installPryWheel()
+    if BridgeMenu.pryWheelWrapped == true then return true end
+    if ISVehicleMenu == nil or type(ISVehicleMenu.showRadialMenuOutside) ~= "function" then return false end
+    BridgeMenu.pryWheelWrapped = true
+    local vanillaOutside = ISVehicleMenu.showRadialMenuOutside
+    ISVehicleMenu.showRadialMenuOutside = function(playerObj, ...)
+        vanillaOutside(playerObj, ...)
+        local ok, err = pcall(BridgeMenu.pryVehicleSlice, playerObj)
+        if not ok then
+            BridgeMenu.pryWheelOff = true
+            warn("pry wheel slice disabled for this session: " .. tostring(err))
+        end
+    end
+    return true
+end
+
+BridgeMenu.installPryWheel()
+
+if Events ~= nil and Events.OnGameStart ~= nil then
+    Events.OnGameStart.Add(function() pcall(BridgeMenu.installPryWheel) end)
+end
+
 log("loaded")
 
 

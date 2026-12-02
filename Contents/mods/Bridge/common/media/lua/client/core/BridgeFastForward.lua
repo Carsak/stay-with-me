@@ -128,6 +128,26 @@ local HOLD_SKIP = { [""] = true, ["nil"] = true, Stand = true, StandSneak = true
 
 local SAFE = { bumped = true, walktoward = true, pathfind = true, turnalerted = true, climbfence = true, climbwindow = true }
 
+local FF_KINDS = {
+    chopTree = true, clearPlants = true, cleanUp = true, moveCorpses = true,
+    washSink = true, brushTeeth = true, smoke = true, eat = true, fillWater = true,
+    emptyFluid = true, pryDoor = true,
+    shower = true, bath = true, deposit = true,
+    lootArea = true, harvestCrops = true,
+    digFurrows = true, sowSeeds = true,
+    waterPlants = true, tendCrops = true,
+    petAnimals = true, tendAnimals = true, fillTroughs = true,
+    animalCare = true, read = true, exercise = true,
+    roam = true, sit = true, lay = true,
+}
+BridgeFastForward.FF_KINDS = FF_KINDS
+
+local function ffKind(kind)
+    if kind == nil then return false end
+    return FF_KINDS[kind] == true
+end
+BridgeFastForward.ffKind = ffKind
+
 local function log(text) if BridgeLog ~= nil and BridgeLog.on() then print("[BridgeFastForward] " .. tostring(text)) end end
 local function warn(text) print("[BridgeFastForward] " .. tostring(text)) end
 local logged = {}
@@ -172,11 +192,13 @@ function BridgeFastForward.unsafe(b, near, anyFloor)
     local asn, bump = "?", ""
     pcall(function() asn = tostring(b:getActionStateName()) end)
     pcall(function() bump = tostring(b:getBumpType()) end)
+    if asn == "walktoward" or asn == "pathfind" then return "walking" end
     local seated = string.sub(bump, 1, 8) == "SitChair"
         or (Bridge ~= nil and Bridge.pose ~= nil and Bridge.pose.seat == true)
         or (BridgeTask ~= nil and BridgeTask.active == true
-            and (BridgeTask.kind == "sit" or BridgeTask.kind == "exercise"))
-    if not SAFE[asn] and not seated then return "state " .. asn end
+            and (BridgeTask.kind == "sit" or BridgeTask.kind == "exercise"
+                or BridgeTask.kind == "read" or BridgeTask.kind == "lay"))
+    if not SAFE[asn] then return "state " .. asn end
     if yes(b, "isDead") then return "dead" end
     if yes(b, "isOnFloor") then return "on the floor" end
     if yes(b, "isKnockedDown") then return "knocked down" end
@@ -198,16 +220,7 @@ function BridgeFastForward.unsafe(b, near, anyFloor)
     pcall(function()
         if BridgeTask ~= nil and BridgeTask.active == true then
             job = true
-            ffJob = (BridgeTask.kind == "chopTree" or BridgeTask.kind == "clearPlants"
-                or BridgeTask.kind == "cleanUp" or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "fillWater"
-                or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
-                or BridgeTask.kind == "shower" or BridgeTask.kind == "deposit"
-                or BridgeTask.kind == "lootArea" or BridgeTask.kind == "harvestCrops"
-                or BridgeTask.kind == "digFurrows" or BridgeTask.kind == "sowSeeds"
-                or BridgeTask.kind == "waterPlants" or BridgeTask.kind == "tendCrops"
-                or BridgeTask.kind == "petAnimals" or BridgeTask.kind == "tendAnimals" or BridgeTask.kind == "fillTroughs"
-                or BridgeTask.kind == "animalCare")
+            ffJob = ffKind(BridgeTask.kind)
         end
     end)
     if job and not seated and not ffJob then return "job" end
@@ -250,7 +263,7 @@ function BridgeFastForward.animalsNear(b, every)
     if at ~= nil and now >= at and now - at < (every or BridgeFastForward.ANIMAL_EVERY) then return BridgeFastForward.animals == true end
     BridgeFastForward.animalsAt = now
     local found = false
-    local total, nearest, scanned = 0, nil, false
+    local total, nearest, scanned, watched = 0, nil, false, 0
     pcall(function()
         local cell = getCell ~= nil and getCell() or nil
         if cell == nil then return end
@@ -266,6 +279,7 @@ function BridgeFastForward.animalsNear(b, every)
                 if nearest == nil or d < nearest then nearest = d end
                 if d <= r and math.abs(o:getZ() - bz) <= 1 and BridgeFastForward.watchAnimal(o) then
                     found = true
+                    watched = watched + 1
 
                     if BridgeFastForward.flagged ~= nil and not BridgeFastForward.recentlyExposed(now) then
                         BridgeFastForward.stress[o] = o:getStress()
@@ -279,8 +293,8 @@ function BridgeFastForward.animalsNear(b, every)
     if Bridge ~= nil and Bridge.verbose and (total > 0 or not scanned)
         and now - (BridgeFastForward.scanLogAt or -9999) >= 600 then
         BridgeFastForward.scanLogAt = now
-        log(string.format("animal scan: %s, %d animals in the cell, nearest %s", scanned and "ok" or "FAILED", total,
-            nearest and string.format("%.1f", nearest) or "none"))
+        log(string.format("animal scan: %s, %d animals in the cell, nearest %s, watched %d within %s", scanned and "ok" or "FAILED", total,
+            nearest and string.format("%.1f", nearest) or "none", watched, tostring(BridgeFastForward.ANIMAL_R)))
     end
 
 
@@ -493,18 +507,8 @@ function BridgeFastForward.holdStand(b)
             b:setBumpType(alt)
         end)
     end
-    if BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "shower" then return false end
-    if BridgeTask ~= nil and BridgeTask.active
-            and (BridgeTask.kind == "exercise" or BridgeTask.kind == "chopTree"
-                or BridgeTask.kind == "clearPlants" or BridgeTask.kind == "cleanUp"
-                or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "fillWater"
-                or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
-                or BridgeTask.kind == "harvestCrops"
-                or BridgeTask.kind == "digFurrows" or BridgeTask.kind == "sowSeeds"
-                or BridgeTask.kind == "waterPlants" or BridgeTask.kind == "tendCrops"
-                or BridgeTask.kind == "petAnimals" or BridgeTask.kind == "tendAnimals" or BridgeTask.kind == "fillTroughs"
-                or BridgeTask.kind == "animalCare") then
+    if BridgeTask ~= nil and BridgeTask.active and (BridgeTask.kind == "shower" or BridgeTask.kind == "bath") then return false end
+    if BridgeTask ~= nil and BridgeTask.active and ffKind(BridgeTask.kind) then
         local isExerciseAnim = bump == BridgeTask.EXERCISE_ANIM
         if BridgeExercise ~= nil and BridgeExercise.isAnim ~= nil then
             pcall(function() isExerciseAnim = isExerciseAnim or BridgeExercise.isAnim(bump) end)
@@ -530,7 +534,7 @@ function BridgeFastForward.holdStand(b)
     local owned = false
     pcall(function()
         owned = (BridgeHeal ~= nil and (BridgeHeal.active or BridgeHeal.current ~= nil))
-            or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+            or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             or (BridgeInventory ~= nil and BridgeInventory.gestures ~= nil and BridgeInventory.gestures[1] ~= nil
                 and BridgeInventory.gestures[1].anim == bump)
 
@@ -569,6 +573,14 @@ function BridgeFastForward.keepMoving(body)
     local asn = "?"
     pcall(function() asn = tostring(body:getActionStateName()) end)
     if asn ~= "pathfind" and asn ~= "walktoward" then return end
+    local bumpIn, pathingIn = "", nil
+    pcall(function() bumpIn = tostring(body:getBumpType()) end)
+    pcall(function() pathingIn = BridgeMove ~= nil and BridgeMove.pathing == true end)
+    local sig = asn .. "|" .. bumpIn .. "|" .. tostring(pathingIn)
+    if BridgeFastForward.keepSig ~= sig then
+        BridgeFastForward.keepSig = sig
+        log("keepMoving enter: asn=" .. asn .. " bump=" .. bumpIn .. " pathing=" .. tostring(pathingIn))
+    end
 
 
 
@@ -580,6 +592,13 @@ function BridgeFastForward.keepMoving(body)
         if bump == "" or bump == "nil" then body:setBumpType("Stand") end
         body:setMoving(true)
     end)
+    local asnOut, bumpOut = "?", ""
+    pcall(function() asnOut = tostring(body:getActionStateName()) bumpOut = tostring(body:getBumpType()) end)
+    local sigOut = asnOut .. "|" .. bumpOut
+    if BridgeFastForward.keepOutSig ~= sigOut then
+        BridgeFastForward.keepOutSig = sigOut
+        log("keepMoving exit: asn=" .. asnOut .. " bump=" .. bumpOut)
+    end
     BridgeFastForward.forcedMove = BridgeFastForward.forcedMove or ((Bridge and Bridge.time) or 0)
 end
 
@@ -593,6 +612,9 @@ function BridgeFastForward.clear(why)
     local f = BridgeFastForward.flagged
     if f == nil then return end
     BridgeFastForward.flagged = nil
+    BridgeFastForward.sightSeen = nil
+    BridgeFastForward.keepSig = nil
+    BridgeFastForward.keepOutSig = nil
     setFlag(f, false)
     log(tostring(BridgeFastForward.reason or "fast-forward") .. " flag off: " .. tostring(why))
     BridgeFastForward.reason = nil
@@ -645,7 +667,10 @@ function BridgeFastForward.tick()
     else
         if ff then reason, why = "fast-forward", BridgeFastForward.unsafe(b) end
 
-        if (reason == nil or why ~= nil) and BridgeFastForward.animalsNear(b, ff and 1 or nil) then
+        local asn = ""
+        pcall(function() asn = tostring(b:getActionStateName()) end)
+        local near = BridgeFastForward.animalsNear(b, ff and 1 or nil)
+        if (reason == nil or why ~= nil) and asn ~= "walktoward" and asn ~= "pathfind" and near then
             local w2 = BridgeFastForward.unsafe(b, BridgeFastForward.ANIMAL_FAR, true)
             if reason == nil or w2 == nil then reason, why = "animals", w2 end
         end
@@ -750,17 +775,7 @@ function BridgeFastForward.tick()
 
     if BridgeFastForward.flagged ~= nil and why == nil and BridgeTask ~= nil
             and BridgeTask.active and Bridge.body ~= nil
-            and (BridgeTask.kind == "exercise" or BridgeTask.kind == "chopTree"
-                or BridgeTask.kind == "clearPlants" or BridgeTask.kind == "cleanUp"
-                or BridgeTask.kind == "moveCorpses"
-                or BridgeTask.kind == "washSink" or BridgeTask.kind == "fillWater"
-                or BridgeTask.kind == "emptyFluid" or BridgeTask.kind == "pryDoor"
-                or BridgeTask.kind == "shower" or BridgeTask.kind == "deposit"
-                or BridgeTask.kind == "lootArea" or BridgeTask.kind == "harvestCrops"
-                or BridgeTask.kind == "digFurrows" or BridgeTask.kind == "sowSeeds"
-                or BridgeTask.kind == "waterPlants" or BridgeTask.kind == "tendCrops"
-                or BridgeTask.kind == "petAnimals" or BridgeTask.kind == "tendAnimals" or BridgeTask.kind == "fillTroughs"
-                or BridgeTask.kind == "animalCare") then
+            and ffKind(BridgeTask.kind) then
         if BridgeTask.lastUpdateTick ~= Bridge.tick then pcall(BridgeTask.update, Bridge.body) end
         if Bridge.every(120) then
             log("ff drive: " .. tostring(BridgeTask.kind) .. " time=" .. string.format("%.1f", Bridge.time or 0))
@@ -807,6 +822,12 @@ function BridgeFastForward.sight()
         seen = sq ~= nil and (sq:isCanSee(pn) or sq:isCouldSee(pn))
         b:setAlphaAndTarget(pn, seen and 1 or 0)
     end)
+    if BridgeFastForward.sightSeen ~= seen then
+        BridgeFastForward.sightSeen = seen
+        local a = -1
+        pcall(function() a = b:getTargetAlpha(0) end)
+        log("sight change: seen=" .. tostring(seen) .. " alpha=" .. string.format("%.2f", a))
+    end
 end
 
 

@@ -493,8 +493,34 @@ function BridgeInventory.dropFallen(b)
         end
         if id ~= nil and BridgeInventory.shownIds[id] and vis ~= nil and (chance or 0) > 0
             and not visuals:contains(vis) then
+            local loc = nil
+            pcall(function() loc = item:getBodyLocation() end)
             b:removeWornItem(item)
-            inv:Remove(item)
+            local here = false
+            pcall(function() here = inv:contains(item) end)
+            if not here then
+                local added = nil
+                pcall(function() added = inv:AddItem(item) end)
+                if added == nil then
+                    local world = nil
+                    pcall(function()
+                        local sq = b:getCurrentSquare()
+                        if sq ~= nil then
+                            world = sq:AddWorldInventoryItem(item, ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+                        end
+                    end)
+                    if world == nil then
+                        if loc ~= nil then pcall(function() b:setWornItem(loc, item) end) end
+                        log("dropFallen: reattached " .. tostring(item:getType()))
+                    else
+                        log("dropFallen: floor " .. tostring(item:getType()))
+                    end
+                else
+                    log("dropFallen: inventory " .. tostring(item:getType()))
+                end
+            else
+                log("dropFallen: inventory " .. tostring(item:getType()))
+            end
             BridgeInventory.shownIds[id] = nil
             fell[#fell + 1] = tostring(item:getType())
         end
@@ -703,7 +729,7 @@ local GESTURE_IDLE_BUMPS = { [""] = true, ["nil"] = true, Stand = true, ShiftWei
                              IdleExt01_2H = true, IdleExt02_2H = true, IdleExt03_2H = true,
                              IdleExt01_Handgun = true, IdleExt02_Handgun = true, IdleExt03_Handgun = true,
                              IdleExt01_Rifle = true, IdleExt02_Rifle = true, IdleExt03_Rifle = true }
-local GESTURE_SIT_BUMPS = { SitChair = true, SitChairDown = true, SitChairUp = true }
+local GESTURE_SIT_BUMPS = { SitChair = true, SitChairDown = true, SitChairUp = true, SitChairSleep = true }
 local GESTURE_WAIT_MAX = 5400
 local GESTURE_SETTLE = 20
 local GESTURE_WAIT_FAR = 15
@@ -793,7 +819,7 @@ local function startBlocker(b, stuck)
         if BridgeWeapon ~= nil and BridgeWeapon.redWalking ~= nil and BridgeWeapon.redWalking()
             and not BridgeInventory.transferPending(b) then why = "player walking" return end
         if BridgeHeal ~= nil and (BridgeHeal.active or BridgeHeal.current ~= nil) then why = "healing" return end
-        if BridgeWash ~= nil and BridgeWash.state ~= "idle" then why = "washing" return end
+        if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then why = "washing" return end
         if BridgeWeapon ~= nil and BridgeWeapon.busy ~= nil and BridgeWeapon.busy() then why = "weapon move" return end
         local asn = tostring(b:getActionStateName())
         local walking = asn == "walktoward" or asn == "pathfind"
@@ -2289,6 +2315,25 @@ end
 
 
 
+function BridgeInventory.allowsItem(container, item)
+    if container == nil or item == nil then return false, "nil" end
+    local ok, allowed = pcall(function() return container:isItemAllowed(item) end)
+    if not ok then
+        local fullType, id, ctype = "?", "?", "?"
+        pcall(function() fullType = item:getFullType() end)
+        pcall(function() id = item:getID() end)
+        pcall(function() ctype = container:getType() end)
+        local text = string.format("throw item=%s id=%s container=%s err=%s",
+            tostring(fullType), tostring(id), tostring(ctype), tostring(allowed))
+        pcall(function() Bridge.logError("inv.isItemAllowed", text) end)
+        return false, "throw"
+    end
+    if allowed == true then return true, "ok" end
+    if allowed == nil then return false, "nil" end
+    return false, "deny"
+end
+
+
 function BridgeInventory.roomVerdict(container, a, b2, knownHers)
     local b = body()
     if b == nil or container == nil then return nil end
@@ -2328,7 +2373,7 @@ function BridgeInventory.roomVerdict(container, a, b2, knownHers)
             srcInternal = src ~= nil and (BridgeInventory.inBody(src) or BridgeInventory.isHers(src))
         end)
         if not srcInternal and BridgeInventory.capBlocked() then return false end
-        if not container:isItemAllowed(item) then return false end
+        if not BridgeInventory.allowsItem(container, item) then return false end
         local heavy = false
         pcall(function() heavy = chr ~= nil and chr:getVehicle() ~= nil and item:hasTag(ItemTag.HEAVY_ITEM) end)
         if heavy then return false end
@@ -2684,16 +2729,26 @@ function BridgeInventory.dropIfNoRoom(b, item)
     local sq = nil
     pcall(function() sq = b:getCurrentSquare() end)
     if sq == nil then return false end
+    local world = nil
     local ok, err = pcall(function()
         local x, y = ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9)
         local z = sq:getApparentZ(x, y) - sq:getZ()
         inv:Remove(item)
-        sq:AddWorldInventoryItem(item, x, y, z)
+        world = sq:AddWorldInventoryItem(item, x, y, z)
     end)
     if not ok then
         warn("drop failed: " .. tostring(err))
         pcall(function() if not inv:contains(item) then inv:AddItem(item) end end)
         return false
+    end
+    if world == nil then
+        local inWorld = nil
+        pcall(function() inWorld = item:getWorldItem() end)
+        if inWorld == nil then
+            pcall(function() if not inv:contains(item) then inv:AddItem(item) end end)
+            log("inv.drop: world refused " .. tostring(item:getType()) .. ", returned to inventory")
+            return false
+        end
     end
     pcall(function() note("dropped " .. item:getType() .. ": no room") end)
     pcall(function() log("no room for " .. item:getType() .. " after the change: dropped at her feet, as for the player") end)
@@ -3012,16 +3067,23 @@ function BridgeInventory.finishWear(id, variant)
     BridgeInventory.toWear[id] = nil
     local b = body()
     if b == nil then log("finishWear: no body") return end
+    local inv = b:getInventory()
     local item = nil
-    pcall(function()
-        local items = b:getInventory():getItems()
-        for i = 0, items:size() - 1 do
-            local it = items:get(i)
-            if it ~= nil and it:getID() == id then item = it break end
-        end
-    end)
+    pcall(function() item = inv:getItemWithIDRecursiv(id) end)
     if item == nil then
         log("wear on her: item " .. tostring(id) .. " did not arrive")
+        return
+    end
+    local container = nil
+    pcall(function() container = item:getContainer() end)
+    if container ~= inv then
+        local ctype, parent = "?", "?"
+        pcall(function() ctype = container ~= nil and container:getType() or "?" end)
+        pcall(function()
+            local ci = container ~= nil and container:getContainingItem() or nil
+            parent = ci ~= nil and ci:getFullType() or "?"
+        end)
+        log(string.format("wear on her: item %s landed in %s (%s)", tostring(id), tostring(ctype), tostring(parent)))
         return
     end
     log("wear on her: arrived " .. tostring(item:getType()))
@@ -3678,11 +3740,6 @@ function BridgeInventory.giftOption(context, b, player, list, dest)
     if info == nil then return end
     local hers = false
     pcall(function() hers = BridgeInventory.inBody(item:getContainer()) end)
-    local function inRange()
-        if b ~= nil then return BridgeInventory.giftNear(player, b) end
-        return BridgeInventory.giftCar() ~= nil
-    end
-    local close = inRange()
     local shortText, fullText = "+0", "+0"
     pcall(function()
         if BridgeGiftTooltip ~= nil then
@@ -3690,8 +3747,12 @@ function BridgeInventory.giftOption(context, b, player, list, dest)
             fullText = BridgeGiftTooltip.valueText(info)
         end
     end)
+    if info.fav then
+        local fav = getText("IGUI_NotAlone_ReadFavorite")
+        shortText = shortText .. " " .. fav
+        fullText = fullText .. " (" .. fav .. ")"
+    end
     local opt = context:addOption(label("InvGift") .. " (" .. shortText .. ")", nil, function()
-        if not inRange() then return end
         local unit = item
         local count = 1
         pcall(function() count = tonumber(item:getCount()) or 1 end)
@@ -3704,37 +3765,47 @@ function BridgeInventory.giftOption(context, b, player, list, dest)
         if hers then
             pcall(BridgeSocial.received, unit)
             if b ~= nil then pcall(BridgeInventory.giftHanded, b) end
-        else
-            pcall(function()
-                if unit:getContainer() ~= dest then
-                    local act = ISInventoryTransferAction:new(player, unit, unit:getContainer(), dest)
-                    if act ~= nil then
-                        act.stopOnWalk = true
-                        act.stopOnRun = true
-                        local time = tonumber(act.maxTime) or 0
-                        if time < BridgeInventory.giftTime then act.maxTime = BridgeInventory.giftTime end
-                        if b ~= nil then
-                            local id = nil
-                            pcall(function() id = unit:getID() end)
-                            act:setOnComplete(BridgeInventory.giftHanded, b, id)
-                            pcall(function() player:faceLocationF(b:getX(), b:getY()) end)
-                        end
-                        ISTimedActionQueue.add(act)
-                    end
-                end
-            end)
+            return
         end
+        local target = nil
+        pcall(function()
+            local cont = unit:getContainer()
+            if cont ~= nil and BridgeWorkSelect ~= nil
+                    and type(BridgeWorkSelect.lootTargetForContainer) == "function" then
+                target = BridgeWorkSelect.lootTargetForContainer(cont, { unit })
+            end
+        end)
+        if target ~= nil and BridgeTask ~= nil and type(BridgeTask.start) == "function" then
+            BridgeTask.nextJob = { kind = "gift", targets = { { item = unit } } }
+            local res = BridgeTask.start("lootArea", { target }, nil, { quiet = true })
+            if res == "started" then return end
+            BridgeTask.nextJob = nil
+        end
+        pcall(function()
+            if unit:getContainer() ~= dest then
+                local act = ISInventoryTransferAction:new(player, unit, unit:getContainer(), dest)
+                if act ~= nil then
+                    act.stopOnWalk = true
+                    act.stopOnRun = true
+                    local time = tonumber(act.maxTime) or 0
+                    if time < BridgeInventory.giftTime then act.maxTime = BridgeInventory.giftTime end
+                    if b ~= nil then
+                        local id = nil
+                        pcall(function() id = unit:getID() end)
+                        act:setOnComplete(BridgeInventory.giftHanded, b, id)
+                        pcall(function() player:faceLocationF(b:getX(), b:getY()) end)
+                    end
+                    ISTimedActionQueue.add(act)
+                end
+            end
+        end)
     end)
     pcall(function()
         local tip = ISInventoryPaneContextMenu.addToolTip()
-        if close then
-            tip.description = getText("IGUI_NotAlone_TooltipGift") .. ": " .. fullText
-        else
-            tip.description = label("InvGiftTooFar")
-        end
+        tip.description = getText("IGUI_NotAlone_TooltipGift") .. ": " .. fullText
         opt.toolTip = tip
     end)
-    if not close or info.given or info.capped then opt.notAvailable = true end
+    if info.given or info.capped then opt.notAvailable = true end
 end
 
 
@@ -3753,6 +3824,33 @@ function BridgeInventory.giftCarMenu(playerNum, context, items)
     context:addSubMenu(opt, rin)
 end
 
+
+function BridgeInventory.readOnHer(item)
+    if BridgeTask == nil or type(BridgeTask.start) ~= "function" then return end
+    if item == nil then return end
+    local body = Bridge.body
+    local owned = false
+    pcall(function() owned = BridgeTask.readHasBook ~= nil and BridgeTask.readHasBook(body, item) end)
+    if not owned and BridgeWorkSelect ~= nil and type(BridgeWorkSelect.lootTargetForContainer) == "function" then
+        local cont = nil
+        pcall(function() cont = item:getContainer() end)
+        local target = nil
+        if cont ~= nil then pcall(function() target = BridgeWorkSelect.lootTargetForContainer(cont, { item }) end) end
+        if target ~= nil then
+            BridgeTask.nextJob = { kind = "read", targets = { { item = item } } }
+            local res = BridgeTask.start("lootArea", { target }, nil, { quiet = true })
+            if res == "started" then return end
+            BridgeTask.nextJob = nil
+        end
+    end
+    BridgeTask.start("read", { { item = item } })
+end
+
+function BridgeInventory.stopReading()
+    if BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "read" then
+        BridgeTask.cancel("read stop")
+    end
+end
 
 function BridgeInventory.onFill(playerNum, context, items)
 
@@ -3889,6 +3987,86 @@ function BridgeInventory.onFill(playerNum, context, items)
         end
     end
 
+    local smokeAdded = false
+    if #list == 1 and BridgeTask ~= nil and BridgeTask.SMOKE_ENABLED == 1 then
+        local item = list[1]
+        local smokeable = false
+        pcall(function()
+            local t = item:getType()
+            smokeable = (t == "CigaretteSingle" or t == "CigaretteRolled" or t == "CigarettePack")
+        end)
+        if smokeable then
+            rin:addOption(label("MenuSmoke"), item, BridgeInventory.smokeOnHer)
+            smokeAdded = true
+        end
+    end
+
+    local eatAdded = false
+    if #list == 1 and BridgeTask ~= nil and BridgeTask.EAT_ENABLED == 1 then
+        local item = list[1]
+        local isFood = false
+        pcall(function() isFood = item:IsFood() == true end)
+        if isFood then
+            local why = nil
+            pcall(function() why = BridgeTask.eatRefusal(item) end)
+            local cd = 0
+            pcall(function() cd = BridgeTask.eatCooldownLeft(nil) end)
+            local opt = rin:addOption(label("MenuEat"), item, BridgeInventory.eatOnHer)
+            eatAdded = true
+            if why ~= nil then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_Say_" .. why)
+                opt.toolTip = t
+            elseif cd > 0 then
+                opt.notAvailable = true
+                local t = ISInventoryPaneContextMenu.addToolTip()
+                t.description = getText("IGUI_NotAlone_EatCooldownTip", string.format("%.0fh", cd))
+                opt.toolTip = t
+            end
+        end
+    end
+
+    if #list == 1 and BridgeTask ~= nil and BridgeSkills ~= nil
+            and (type(BridgeSkills.readInfo) == "function" or type(BridgeSkills.bookInfo) == "function") then
+        local item = list[1]
+        local info = nil
+        if type(BridgeSkills.readInfo) == "function" then
+            pcall(function() info = BridgeSkills.readInfo(item) end)
+        else
+            pcall(function() info = BridgeSkills.bookInfo(item) end)
+        end
+        if info ~= nil and info.book then
+            local reading = BridgeTask.active and BridgeTask.kind == "read" and BridgeTask.readBook == item
+            if reading then
+                rin:addOption(label("MenuStopReading"), b, BridgeInventory.stopReading)
+            else
+                local opt = rin:addOption(label("MenuRead"), item, BridgeInventory.readOnHer)
+                local dark = false
+                if BridgeLight ~= nil and type(BridgeLight.at) == "function" then
+                    local e = nil
+                    pcall(function() e = BridgeLight.at(Bridge.body) end)
+                    if e ~= nil and e.dark == true then dark = true end
+                end
+                if dark then
+                    opt.notAvailable = true
+                    local tip = ISInventoryPaneContextMenu.addToolTip()
+                    tip.description = getText("IGUI_NotAlone_ReadTooDark")
+                    opt.toolTip = tip
+                elseif info.status ~= "ok" then
+                    opt.notAvailable = true
+                    local tip = ISInventoryPaneContextMenu.addToolTip()
+                    local key = "ReadNotTracked"
+                    if info.status == "too_hard" then key = "ReadTooHard"
+                    elseif info.status == "obsolete" then key = "ReadObsolete"
+                    elseif info.status == "read" then key = "ReadAlreadyRead" end
+                    tip.description = getText("IGUI_NotAlone_" .. key)
+                    opt.toolTip = tip
+                end
+            end
+        end
+    end
+
     if BridgeGear ~= nil then pcall(BridgeGear.menu, rin, b, player, list) end
 
     if BridgeMenu ~= nil and BridgeMenu.addItemLootOptions ~= nil then
@@ -3899,8 +4077,19 @@ function BridgeInventory.onFill(playerNum, context, items)
         pcall(BridgeInventory.giftOption, rin, b, player, list)
     end
 
-    if rin.numOptions <= 1 then return end
-    local opt = context:addOptionOnTop(parentName)
+    if rin.numOptions <= 1 and not smokeAdded and not eatAdded then return end
+    local eatName = nil
+    if #list == 1 then
+        pcall(function()
+            local it = list[1]
+            if it:IsFood() then eatName = it:getCustomMenuOption() or getText("ContextMenu_Eat") end
+        end)
+    end
+    local opt = nil
+    if eatName ~= nil and context:getOptionFromName(eatName) ~= nil then
+        opt = context:insertOptionAfter(eatName, parentName)
+    end
+    if opt == nil then opt = context:addOptionOnTop(parentName) end
     context:addSubMenu(opt, rin)
 end
 
@@ -4265,6 +4454,80 @@ BridgeInventory.answers = BridgeInventory.answers or {}
 BridgeInventory.token = BridgeInventory.token or 0
 local WAIT_TICKS = 300
 local LATE_TICKS = 3600
+
+
+function BridgeInventory.itemReachable(item)
+    if item == nil then return false end
+    local body = Bridge ~= nil and Bridge.body or nil
+    if body == nil then return false end
+    local owned = false
+    pcall(function()
+        owned = BridgeTask ~= nil and BridgeTask.U ~= nil
+            and BridgeTask.U.ownedByBody(body, item) == true
+    end)
+    if owned then return true end
+    local cont = nil
+    pcall(function() cont = item:getContainer() end)
+    if cont == nil then return false end
+    local sq = nil
+    pcall(function()
+        local p = cont:getParent()
+        if p ~= nil then sq = p:getSquare() end
+        if sq == nil then sq = cont:getSourceGrid() end
+    end)
+    if sq == nil then return false end
+    local reach = (BridgeTask ~= nil and BridgeTask.LOOT_RANGE or 1.45) + 0.6
+    local ok = false
+    pcall(function()
+        local dx = body:getX() - (sq:getX() + 0.5)
+        local dy = body:getY() - (sq:getY() + 0.5)
+        ok = (dx * dx + dy * dy) <= reach * reach
+            and math.abs(body:getZ() - sq:getZ()) < 1.5
+    end)
+    return ok
+end
+
+function BridgeInventory.smokeOnHer(item)
+    if BridgeTask == nil or BridgeTask.start == nil then return end
+    local body = Bridge.body
+    local owned = false
+    pcall(function() owned = BridgeTask.smokeOwned ~= nil and BridgeTask.smokeOwned(body, item) end)
+    if not owned and BridgeWorkSelect ~= nil and type(BridgeWorkSelect.lootTargetForContainer) == "function" then
+        local cont = nil
+        pcall(function() cont = item:getContainer() end)
+        local target = nil
+        if cont ~= nil then pcall(function() target = BridgeWorkSelect.lootTargetForContainer(cont, { item }) end) end
+        if target ~= nil then
+            BridgeTask.nextJob = { kind = "smoke", targets = { { item = item } } }
+            local res = BridgeTask.start("lootArea", { target }, nil, { quiet = true })
+            if res == "started" then return end
+            BridgeTask.nextJob = nil
+        end
+    end
+    BridgeTask.start("smoke", { { item = item } })
+end
+
+
+function BridgeInventory.eatOnHer(item)
+    if BridgeTask == nil or type(BridgeTask.start) ~= "function" then return end
+    if item == nil then return end
+    local body = Bridge.body
+    local owned = false
+    pcall(function() owned = BridgeTask.U ~= nil and BridgeTask.U.ownedByBody(body, item) == true end)
+    if not owned and BridgeWorkSelect ~= nil and type(BridgeWorkSelect.lootTargetForContainer) == "function" then
+        local cont = nil
+        pcall(function() cont = item:getContainer() end)
+        local target = nil
+        if cont ~= nil then pcall(function() target = BridgeWorkSelect.lootTargetForContainer(cont, { item }) end) end
+        if target ~= nil then
+            BridgeTask.nextJob = { kind = "eat", targets = { { item = item } } }
+            local res = BridgeTask.start("lootArea", { target }, nil, { quiet = true })
+            if res == "started" then return end
+            BridgeTask.nextJob = nil
+        end
+    end
+    BridgeTask.start("eat", { { item = item } })
+end
 
 
 function BridgeInventory.inBody(container)
@@ -5157,7 +5420,7 @@ BridgeInventory.wrapGiveRoom = function()
         local ok = inner(self, ...)
         if ok then return ok end
         local good = false
-        pcall(function()
+        local okProbe, errProbe = pcall(function()
             if self ~= nil and self.item ~= nil and self.srcContainer ~= nil and self.destContainer ~= nil
                 and self.srcContainer ~= self.destContainer
                 and BridgeInventory.isHers(self.destContainer)
@@ -5177,6 +5440,17 @@ BridgeInventory.wrapGiveRoom = function()
                 end
             end
         end)
+        if not okProbe then
+            local it, id, src, dest = "?", "?", "?", "?"
+            pcall(function() if self ~= nil and self.item ~= nil then it = tostring(self.item:getFullType()) end end)
+            pcall(function() if self ~= nil and self.item ~= nil then id = tostring(self.item:getID()) end end)
+            pcall(function() if self ~= nil and self.srcContainer ~= nil then src = tostring(self.srcContainer:getType()) end end)
+            pcall(function() if self ~= nil and self.destContainer ~= nil then dest = tostring(self.destContainer:getType()) end end)
+            pcall(function()
+                Bridge.logError("inv.isValid", string.format("item=%s id=%s src=%s dest=%s err=%s",
+                    it, id, src, dest, tostring(errProbe)))
+            end)
+        end
         if good then return true end
         return ok
     end

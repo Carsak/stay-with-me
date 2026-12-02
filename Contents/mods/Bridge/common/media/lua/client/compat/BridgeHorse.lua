@@ -407,7 +407,7 @@ function BridgeHorse.eligible(player, horse)
     if BridgeCar ~= nil and type(BridgeCar.busy) == "function" and BridgeCar.busy() then return false, "car busy" end
     if BridgeTask ~= nil and BridgeTask.active == true then return false, "task" end
     if BridgeHeal ~= nil and (BridgeHeal.active == true or BridgeHeal.current ~= nil) then return false, "heal" end
-    if BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return false, "wash" end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return false, "wash" end
     if BridgeFight ~= nil and (BridgeFight.state ~= "idle" or BridgeFight.target ~= nil) then return false, "fight" end
     local body = Bridge.body
     if not living(body) then return false, "body dead" end

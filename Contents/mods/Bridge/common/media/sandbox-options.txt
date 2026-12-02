@@ -70,6 +70,15 @@ option StayWithMe.CarryCapacityBonus
     translation = StayWithMe_CarryCapacityBonus,
 }
 
+option StayWithMe.SkillXpShare
+{
+    type = enum, numValues = 5, default = 3,
+    page = StayWithMe,
+    translation = StayWithMe_SkillXpShare,
+    valueTranslation = StayWithMe_SkillXpShare_Values,
+}
+
+
 option StayWithMe.ForceSpawnNearPlayer
 {
     type = boolean, default = false,
@@ -209,7 +218,7 @@ option StayWithMe.CompanionWheelController
 
 option StayWithMe.CompanionWheelControllerButton
 {
-    type = enum, numValues = 6, default = 3,
+    type = enum, numValues = 15, default = 3,
     page = StayWithMe,
     translation = StayWithMe_CompanionWheelControllerButton,
     valueTranslation = StayWithMe_CompanionWheelControllerButton_Values,
@@ -217,7 +226,7 @@ option StayWithMe.CompanionWheelControllerButton
 
 option StayWithMe.CompanionWheelSelectButton
 {
-    type = enum, numValues = 6, default = 1,
+    type = enum, numValues = 16, default = 1,
     page = StayWithMe,
     translation = StayWithMe_CompanionWheelSelectButton,
     valueTranslation = StayWithMe_CompanionWheelSelectButton_Values,
@@ -236,4 +245,67 @@ option StayWithMe.CompanionUpdateRate
     page = StayWithMe,
     translation = StayWithMe_CompanionUpdateRate,
     valueTranslation = StayWithMe_CompanionUpdateRate_Values,
+}
+
+option StayWithMe.ShowerCooldown
+{
+    type = integer, min = 0, max = 24, default = 24,
+    page = StayWithMe,
+    translation = StayWithMe_ShowerCooldown,
+}
+
+option StayWithMe.ShowerWaterUsage
+{
+    type = integer, min = 0, max = 50, default = 10,
+    page = StayWithMe,
+    translation = StayWithMe_ShowerWaterUsage,
+}
+
+option StayWithMe.ShowerDuration
+{
+    type = integer, min = 15, max = 120, default = 30,
+    page = StayWithMe,
+    translation = StayWithMe_ShowerDuration,
+}
+
+option StayWithMe.BathCooldown
+{
+    type = integer, min = 0, max = 24, default = 24,
+    page = StayWithMe,
+    translation = StayWithMe_BathCooldown,
+}
+
+option StayWithMe.BathWaterUsage
+{
+    type = integer, min = 0, max = 50, default = 10,
+    page = StayWithMe,
+    translation = StayWithMe_BathWaterUsage,
+}
+
+option StayWithMe.BathDuration
+{
+    type = integer, min = 15, max = 120, default = 30,
+    page = StayWithMe,
+    translation = StayWithMe_BathDuration,
+}
+
+option StayWithMe.EatCooldown
+{
+    type = integer, min = 0, max = 24, default = 3,
+    page = StayWithMe,
+    translation = StayWithMe_EatCooldown,
+}
+
+option StayWithMe.HomeMinSize
+{
+    type = integer, min = 2, max = 100, default = 4,
+    page = StayWithMe,
+    translation = StayWithMe_HomeMinSize,
+}
+
+option StayWithMe.HomeMaxSize
+{
+    type = integer, min = 20, max = 100, default = 50,
+    page = StayWithMe,
+    translation = StayWithMe_HomeMaxSize,
 }

@@ -27,6 +27,7 @@ CFG.SPAWN_SPEAK_GRACE = 5 * 60
 Bridge = Bridge or {}
 
 local BridgeKeep = Bridge
+Bridge.CFG = CFG
 
 local bridgeRestoredLogged = false
 
@@ -58,6 +59,7 @@ Bridge.mode = "follow"
 Bridge.pose = nil
 Bridge.target = nil
 Bridge.ack = 0
+Bridge.cmdWaitUntil = 0
 Bridge.tick = 0
 
 
@@ -177,15 +179,17 @@ local function errIngameStamp()
     return errIngameText
 end
 
-local function pushError(source, msg)
+function Bridge.pushError(source, msg, sig)
     if msg == nil then return end
     source = tostring(source or "?")
     msg = tostring(msg)
+    if sig == nil then sig = msg end
+    sig = tostring(sig)
     local tick = tonumber(Bridge.tick) or 0
     local buf = Bridge.errBuf
     for i = 1, #buf do
         local rec = buf[i]
-        if rec.source == source and rec.msg == msg then
+        if rec.source == source and rec.sig == sig then
             rec.count = (rec.count or 1) + 1
             rec.last_tick = tick
             table.remove(buf, i)
@@ -193,17 +197,32 @@ local function pushError(source, msg)
             return
         end
     end
-    buf[#buf + 1] = { source = source, msg = msg, count = 1, first_tick = tick, last_tick = tick, ingame = errIngameStamp() }
+    local lineCount = 1
+    for _ in string.gmatch(msg, "\n") do lineCount = lineCount + 1 end
+    buf[#buf + 1] = {
+        source = source, msg = msg, sig = sig, text = msg,
+        count = 1, first_tick = tick, last_tick = tick, ingame = errIngameStamp(),
+        line_count = lineCount, bytes = #msg,
+    }
     while #buf > CFG.ERR_BUF_MAX do table.remove(buf, 1) end
+    local total = 0
+    for i = 1, #buf do total = total + (buf[i].bytes or #(buf[i].msg or "")) end
+    while #buf > 1 and total > (CFG.ERR_BUF_BYTES or 65536) do
+        local gone = table.remove(buf, 1)
+        total = total - (gone.bytes or #(gone.msg or ""))
+    end
 end
 
-function Bridge.logError(source, msg)
-    pcall(pushError, source, msg)
+function Bridge.logError(source, msg, sig)
+    pcall(Bridge.pushError, source, msg, sig)
 end
 
 CFG.ERR_FEED_MAX = 20
 CFG.ERR_FEED_LINES = 6
 CFG.ERR_FEED_CHARS = 400
+CFG.ERR_RAW = "auto"
+CFG.ERR_BUF_BYTES = 65536
+CFG.ERR_REPORT_BYTES = 24576
 
 function Bridge.isSwmError(msg)
     if type(msg) ~= "string" then return false end
@@ -217,8 +236,29 @@ local function isSpaceByte(b)
     return b == 32 or (b ~= nil and b >= 9 and b <= 13)
 end
 
-function Bridge.cleanLuaError(text)
+function Bridge.cleanLuaError(text, full)
     if type(text) ~= "string" then return nil end
+    if full == true then
+        local norm = string.gsub(text, "\r\n", "\n")
+        norm = string.gsub(norm, "\r", "\n")
+        local out = {}
+        for line in string.gmatch(norm .. "\n", "(.-)\n") do
+            local b1, b2, b3, b4 = string.byte(line, 1, 4)
+            local skip = false
+            if not string.find(line, "%S") then
+                skip = true
+            elseif b1 == 45 and b2 == 45 and b3 == 45 and b4 == 45 then
+                skip = true
+            end
+            if not skip then
+                if string.find(line, "\t", 1, true) then line = string.gsub(line, "\t", "  ") end
+                line = string.gsub(line, "%s+$", "")
+                if line ~= "" then out[#out + 1] = line end
+            end
+        end
+        if #out == 0 then return nil end
+        return table.concat(out, "\n")
+    end
     local out = {}
     local capLines = CFG.ERR_FEED_LINES or 6
     local pos, len = 1, #text
@@ -294,12 +334,91 @@ function Bridge.feedLuaErrors()
     local fresh = count - seen
     if fresh > maxNew then fresh = maxNew end
     if fresh > size then fresh = size end
-    for k = fresh, 1, -1 do
-        local ok, text = pcall(errAt, list, size - k)
-        if not ok then text = nil end
-        local msg = Bridge.cleanLuaError(text)
-        if msg ~= nil and Bridge.isSwmError(msg) then
-            Bridge.logError("lua", msg)
+    local firstIndex = size - fresh
+    local raw = CFG.ERR_RAW or "auto"
+    if raw == "summary" then
+        for k = fresh, 1, -1 do
+            local ok, text = pcall(errAt, list, size - k)
+            if not ok then text = nil end
+            local msg = Bridge.cleanLuaError(text)
+            if msg ~= nil and Bridge.isSwmError(msg) then
+                Bridge.logError("lua", msg)
+            end
+        end
+        Bridge.errSeen = count
+        return
+    end
+    local entries = {}
+    for idx = firstIndex, size - 1 do
+        local ok, text = pcall(errAt, list, idx)
+        entries[idx] = ok and text or nil
+    end
+    local function isFragment(text)
+        if type(text) ~= "string" then return false end
+        if string.find(text, "^Caused by:") then return true end
+        if string.find(text, "^Callframe at:") then return true end
+        if string.find(text, "java.lang.RuntimeException: attempted index:") then return true end
+        if string.find(text, "^at se%.krka") then return true end
+        return false
+    end
+    local function sigOf(full)
+        local sig = nil
+        for line in string.gmatch(full, "(.-)\n") do
+            if line ~= "" then sig = line break end
+        end
+        if sig == nil then sig = full end
+        local java = string.match(full, "java%.lang%.[^\n]+")
+        if java ~= nil then sig = sig .. "|" .. java end
+        return sig
+    end
+    local consumed = {}
+    local swmFound = false
+    for idx = firstIndex, size - 1 do
+        if not consumed[idx] then
+            local text = entries[idx]
+            if type(text) == "string" and Bridge.isSwmError(text) then
+                swmFound = true
+                local parts = { text }
+                consumed[idx] = true
+                local back = 0
+                local j = idx - 1
+                while j >= firstIndex and back < 2 do
+                    if entries[j] ~= nil and not consumed[j] and isFragment(entries[j]) then
+                        table.insert(parts, 1, entries[j])
+                        consumed[j] = true
+                        back = back + 1
+                        j = j - 1
+                    else
+                        break
+                    end
+                end
+                local fwd = 0
+                local k2 = idx + 1
+                while k2 < size and fwd < 3 do
+                    if entries[k2] ~= nil and not consumed[k2] and isFragment(entries[k2]) then
+                        parts[#parts + 1] = entries[k2]
+                        consumed[k2] = true
+                        fwd = fwd + 1
+                        k2 = k2 + 1
+                    else
+                        break
+                    end
+                end
+                local joined = table.concat(parts, "\n")
+                local full = Bridge.cleanLuaError(joined, true) or joined
+                Bridge.logError("lua", full, sigOf(full))
+            end
+        end
+    end
+    if raw == "all" or swmFound then
+        for idx = firstIndex, size - 1 do
+            if not consumed[idx] then
+                local text = entries[idx]
+                if type(text) == "string" and not Bridge.isSwmError(text) then
+                    local full = Bridge.cleanLuaError(text, true) or text
+                    Bridge.logError("lua:other", full, sigOf(full))
+                end
+            end
         end
     end
     Bridge.errSeen = count
@@ -817,6 +936,8 @@ local function humanize(body)
     pcall(function() Bridge.touched[body] = body:getPersistentOutfitID() end)
     pcall(function() body:getModData().notAloneBody = true end)
     pcall(function() if BridgeKnoxComp ~= nil then BridgeKnoxComp.markOurs(body) end end)
+    pcall(function() if BridgeCompanion ~= nil then BridgeCompanion.mark(body) end end)
+    pcall(function() if BridgeQuestSurvivors ~= nil then BridgeQuestSurvivors.markCompanion(body) end end)
     if BridgeGore ~= nil then pcall(BridgeGore.guard, body) end
 
     pcall(function() body:getModData().arcadiaRVAuthorizedDiscoveryZombie = true end)
@@ -885,6 +1006,8 @@ end
 
 function Bridge.unhumanize(z, pooled)
     if BridgeKnoxComp ~= nil then BridgeKnoxComp.clearOurs(z) end
+    pcall(function() if BridgeCompanion ~= nil then BridgeCompanion.unmark(z) end end)
+    pcall(function() if BridgeQuestSurvivors ~= nil then BridgeQuestSurvivors.clearCompanion(z) end end)
     Bridge.invalidateBodyCaches(z)
     Bridge.resetApplied()
 
@@ -955,6 +1078,7 @@ end
 
 function Bridge.releaseForeign(z)
     if BridgeKnoxComp ~= nil then BridgeKnoxComp.clearOurs(z) end
+    pcall(function() if BridgeQuestSurvivors ~= nil then BridgeQuestSurvivors.clearCompanion(z) end end)
     Bridge.invalidateBodyCaches(z)
     for _, name in ipairs({ "NotAloneWeapon", "NotAloneRifle", "NotAloneStride", "NotAloneAnimOld", "NotAloneSneak" }) do
         pcall(function() z:clearVariable(name) end)
@@ -1953,6 +2077,22 @@ function Bridge.adoptServerBody(zombie)
     pcall(function() BridgeWeapon.reset() end)
     Bridge.body = zombie
     Bridge.kind = "zombie"
+    local adoptedId = -1
+    pcall(function() adoptedId = zombie:getPersistentOutfitID() end)
+    log("adopted body id=" .. tostring(adoptedId))
+    Bridge.companionCensus("adopt " .. tostring(adoptedId))
+    pcall(function()
+        local list = Bridge.companionBodies()
+        for i = 1, #list do
+            local b = list[i]
+            if b ~= nil and b.z ~= nil and b.z ~= zombie and not b.current and not b.remote then
+                pcall(function() b.z:removeFromSquare() end)
+                pcall(function() b.z:removeFromWorld() end)
+                log(string.format("removed stale companion body id=%s at %d,%d,%d",
+                    tostring(b.id), math.floor(b.x), math.floor(b.y), math.floor(b.zz)))
+            end
+        end
+    end)
     Bridge.clearSpeechOverlay()
     Bridge.noteSpawned()
     Bridge.target = nil
@@ -2020,6 +2160,7 @@ Bridge.teleportSquareOk = teleportSquareOk
 
 
 function Bridge.spawnSpot(cx, cy, z, aroundPlayer)
+    if BridgeRoute ~= nil then BridgeRoute.reset() end
     local cell = getCell()
     if cell == nil then return nil end
     local from = nil
@@ -2238,6 +2379,9 @@ function Bridge.despawn(skipSave)
         Bridge.restoreRed()
         local id = Bridge.store and Bridge.store.bodyId or nil
         local items = Bridge.rebuildSnap
+        log("despawn ask id=" .. tostring(id) .. " byCommand=" .. tostring(Bridge.despawnByCommand == true)
+            .. " mine=" .. tostring(Bridge.body ~= nil))
+        Bridge.companionCensus("despawn ask")
         pcall(function()
             sendClientCommand(BridgeData.owner(), "Bridge", "despawn",
                 { byCommand = Bridge.despawnByCommand == true, id = id, items = BridgeItems.store(items) })
@@ -2530,6 +2674,7 @@ function Bridge.teleportToRed(prefer)
 
 
     BridgeMove.reset(Bridge.body)
+    if BridgeRoute ~= nil then BridgeRoute.reset() end
     BridgeFight.reset(Bridge.body)
     Bridge.holdPos = nil
 
@@ -2540,32 +2685,76 @@ function Bridge.teleportToRed(prefer)
 end
 
 
+function Bridge.teleportTo(x, y, z)
+    if Bridge.body == nil then return "no body" end
+    local square = nil
+    pcall(function() square = getCell():getGridSquare(math.floor(x), math.floor(y), math.floor(z)) end)
+    local moved = pcall(function()
+        Bridge.body:setX(x)
+        Bridge.body:setY(y)
+        Bridge.body:setZ(z)
+    end)
+    pcall(function() Bridge.body:setLastX(x) end)
+    pcall(function() Bridge.body:setLastY(y) end)
+    local attached = false
+    if square ~= nil then attached = pcall(function() Bridge.body:setCurrent(square) end) end
+    if not attached then pcall(function() Bridge.body:setCurrentSquareFromPosition() end) end
+    pcall(function() BridgeMove.reset(Bridge.body) end)
+    pcall(function() BridgeRoute.reset() end)
+    pcall(function() BridgeFight.reset(Bridge.body) end)
+    Bridge.holdPos = nil
+    if not moved then return "teleport failed: cannot set position" end
+    Bridge.result = string.format("teleported to %.1f,%.1f,%.1f", x, y, z)
+    log(Bridge.result)
+    return Bridge.result
+end
+
+
 
 
 function Bridge.setMode(mode)
     if mode == "waitcar" then mode = "wait" end
     if not BridgeData.MODES[mode] then return "unknown mode " .. tostring(mode) end
+    local homeAnchor = nil
+    if mode == "home" then
+        if BridgeHome == nil or type(BridgeHome.anchor) ~= "function" then return "no home" end
+        local az = nil
+        local hb = Bridge.alive() and Bridge.body or nil
+        if hb ~= nil then az = math.floor(hb:getZ()) end
+        local ax, ay, awz = BridgeHome.anchor(az)
+        if ax == nil then return "no home" end
+        homeAnchor = { x = ax, y = ay, z = awz }
+    end
     if BridgeHorse ~= nil and type(BridgeHorse.release) == "function" then pcall(BridgeHorse.release, "mode", true) end
     if BridgeTask ~= nil and BridgeTask.active then BridgeTask.cancel("mode") end
 
     Bridge.newLifePending = nil
     Bridge.mode = mode
-    Bridge.floorPull = nil
+    if mode ~= "follow" and mode ~= "wait" then
+        Bridge.floorPull = nil
+    end
     Bridge.floorMismatchSince = nil
     Bridge.zPrev = nil
     Bridge.xyPrev = nil
     Bridge.follow = (mode == "follow")
     Bridge.target = nil
     BridgeMove.moving = false
-    if BridgeMove.navReset ~= nil then BridgeMove.navReset() end
+    if BridgeRoute ~= nil then BridgeRoute.reset() end
     BridgeFight.guardOnly = (mode ~= "follow")
     if Bridge.alive() then BridgeMove.stopPath(Bridge.body) end
+    if Bridge.alive() and BridgeMove.follow ~= nil
+            and (BridgeMove.follow.back ~= nil or BridgeMove.backActive) then
+        pcall(BridgeMove.backEnd, Bridge.body, BridgeMove.follow, "mode", nil)
+    end
     local wx, wy, wz = nil, nil, nil
 
     local seated = Bridge.pose ~= nil and Bridge.pose.seat == true
     if mode == "follow" then
 
         if not seated then Bridge.pose = nil end
+    elseif mode == "home" and homeAnchor ~= nil then
+        wx, wy, wz = homeAnchor.x, homeAnchor.y, homeAnchor.z
+        Bridge.pose = nil
     else
         local b = Bridge.alive() and Bridge.body or BridgeData.owner()
         if b ~= nil then wx, wy, wz = b:getX(), b:getY(), b:getZ() end
@@ -2578,6 +2767,9 @@ function Bridge.setMode(mode)
         Bridge.pose = (mode == "rest") and { anim = "Sit" } or nil
     end
     local st = Bridge.store
+    if st ~= nil and st.ladder ~= nil and BridgeMove ~= nil and type(BridgeMove.sendLadder) == "function" then
+        pcall(BridgeMove.sendLadder, nil)
+    end
 
 
     local wasLeft = st ~= nil and st.left == true
@@ -2585,6 +2777,13 @@ function Bridge.setMode(mode)
         st.mode = mode
         st.waitX, st.waitY, st.waitZ = wx, wy, wz
         st.left = nil
+    end
+    if BridgeChores ~= nil then
+        if mode == "home" and type(BridgeChores.arm) == "function" then
+            pcall(BridgeChores.arm)
+        elseif type(BridgeChores.disarm) == "function" then
+            pcall(BridgeChores.disarm)
+        end
     end
     if BridgeCar ~= nil then BridgeCar.leftLocal = nil end
     if Bridge.mp then
@@ -2642,6 +2841,9 @@ function Bridge.applyStoredMode()
     Bridge.follow = (mode == "follow")
     BridgeFight.guardOnly = (mode ~= "follow")
     Bridge.pose = (mode == "rest") and { anim = "Sit" } or nil
+    if mode == "home" and BridgeChores ~= nil and type(BridgeChores.arm) == "function" then
+        pcall(BridgeChores.arm)
+    end
 end
 
 
@@ -2674,6 +2876,11 @@ function Bridge.setHome(rect)
         log("home set rejected: bad home")
         return "bad home"
     end
+    local minSide, maxSide = BridgeData.homeLimits()
+    if h.w < minSide or h.h < minSide or h.w > maxSide or h.h > maxSide then
+        log(string.format("home set rejected: size %dx%d outside %d-%d", h.w, h.h, minSide, maxSide))
+        return "bad home"
+    end
     if BridgeHome ~= nil and type(BridgeHome.computeRange) == "function" then
         local z1, z2, bld = BridgeHome.computeRange(h)
         if z1 ~= nil then
@@ -2694,6 +2901,7 @@ function Bridge.clearHome()
     if Bridge.mp then
         pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { clearHome = true }) end)
     end
+    Bridge.clearCorpseSpot()
     if type(prev) == "table" then
         log(string.format("home cleared %s,%s z%s %sx%s", tostring(prev.x), tostring(prev.y),
             tostring(prev.z), tostring(prev.w), tostring(prev.h)))
@@ -2704,10 +2912,156 @@ function Bridge.clearHome()
 end
 
 
+function Bridge.saveCorpseSpot(spot)
+    local clean = BridgeData.cleanCorpseSpot(spot)
+    if clean == nil then
+        log("corpse spot save rejected: bad spot")
+        return "bad spot"
+    end
+    local st = Bridge.store
+    if st ~= nil then st.corpseSpot = clean end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { corpseSpot = clean }) end)
+    end
+    log(string.format("corpse spot saved %d,%d z%d %dx%d mp=%s", clean.x, clean.y, clean.z,
+        clean.w, clean.h, tostring(Bridge.mp == true)))
+    return "corpse spot set"
+end
+
+
+function Bridge.clearCorpseSpot()
+    local st = Bridge.store
+    if st ~= nil then st.corpseSpot = nil end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { clearCorpseSpot = true }) end)
+    end
+    log("corpse spot cleared")
+    return "corpse spot cleared"
+end
+
+
+function Bridge.bedObject()
+    local st = Bridge.store
+    if st == nil or type(st.bed) ~= "table" then return nil end
+    local bed = st.bed
+    local sq = nil
+    pcall(function() sq = getCell():getGridSquare(bed.x, bed.y, bed.z) end)
+    if sq == nil then return nil end
+    local found = nil
+    pcall(function()
+        local objs = sq:getObjects()
+        if objs == nil then return end
+        local n = objs:size()
+        for i = 0, n - 1 do
+            local o = objs:get(i)
+            if o ~= nil and BridgeTask ~= nil and BridgeTask.layTarget ~= nil
+                    and BridgeTask.layTarget(o) == true then
+                found = o
+                return
+            end
+        end
+    end)
+    return found
+end
+
+
+function Bridge.saveBed(t)
+    local clean = BridgeData.cleanBed(t)
+    if clean == nil then
+        log("bed save rejected: bad bed")
+        return "bad bed"
+    end
+    local st = Bridge.store
+    if st ~= nil then st.bed = clean end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { bed = clean }) end)
+    end
+    log(string.format("bed saved %d,%d z%d mp=%s", clean.x, clean.y, clean.z, tostring(Bridge.mp == true)))
+    return "bed set"
+end
+
+
+function Bridge.setBed(obj)
+    if obj == nil then return false end
+    local ok = false
+    pcall(function()
+        ok = BridgeTask ~= nil and BridgeTask.sitIsRealBed ~= nil and BridgeTask.sitIsRealBed(obj) == true
+    end)
+    if not ok then return false end
+    local sq = nil
+    pcall(function() sq = obj:getSquare() end)
+    if sq == nil then return false end
+    local res = Bridge.saveBed({ x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+    return res == "bed set"
+end
+
+
+function Bridge.clearBed()
+    local st = Bridge.store
+    if st ~= nil then st.bed = nil end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { clearBed = true }) end)
+    end
+    log("bed cleared")
+    return "bed cleared"
+end
+
+
 
 function Bridge.speak(key, a, b)
     local text = key
     pcall(function() text = BridgeSpeech.getSay(key, a, b) end)
+    return Bridge.speakText(text)
+end
+
+
+function Bridge.speakJob(key, a, b)
+    if Bridge ~= nil and type(Bridge.speechAllowed) == "function"
+        and not Bridge.speechAllowed(key, "ambient") then return false end
+    local red = BridgeData ~= nil and type(BridgeData.owner) == "function" and BridgeData.owner() or nil
+    local body = Bridge ~= nil and Bridge.body or nil
+    if red ~= nil and body ~= nil then
+        local dx, dy = red:getX() - body:getX(), red:getY() - body:getY()
+        if dx * dx + dy * dy > 144 or math.abs(red:getZ() - body:getZ()) >= 1 then
+            return false
+        end
+    end
+    local T = BridgeTask
+    if T ~= nil then
+        local stamp = T.jobId or 0
+        if T.jobSayStamp ~= stamp then
+            T.jobSayStamp = stamp
+            T.jobSay = 0
+        end
+        if (T.jobSay or 0) >= (T.JOB_SAY_MAX or 2) then return false end
+        T.jobSay = (T.jobSay or 0) + 1
+    end
+    return Bridge.speak(key, a, b)
+end
+
+
+function Bridge.speakJobText(text)
+    if text == nil then return false end
+    if Bridge ~= nil and type(Bridge.speechAllowed) == "function"
+        and not Bridge.speechAllowed(tostring(text), "ambient") then return false end
+    local red = BridgeData ~= nil and type(BridgeData.owner) == "function" and BridgeData.owner() or nil
+    local body = Bridge ~= nil and Bridge.body or nil
+    if red ~= nil and body ~= nil then
+        local dx, dy = red:getX() - body:getX(), red:getY() - body:getY()
+        if dx * dx + dy * dy > 144 or math.abs(red:getZ() - body:getZ()) >= 1 then
+            return false
+        end
+    end
+    local T = BridgeTask
+    if T ~= nil then
+        local stamp = T.jobId or 0
+        if T.jobSayStamp ~= stamp then
+            T.jobSayStamp = stamp
+            T.jobSay = 0
+        end
+        if (T.jobSay or 0) >= (T.JOB_SAY_MAX or 2) then return false end
+        T.jobSay = (T.jobSay or 0) + 1
+    end
     return Bridge.speakText(text)
 end
 
@@ -3140,9 +3494,7 @@ function Bridge.speechOverlayDraw()
     local ok, err = pcall(function()
         local bx = body:getX()
         local by = body:getY()
-        local bz = body:getZ() + CFG.SPEECH.ANCHOR_Z
-        local sx = isoToScreenX(0, bx, by, bz)
-        local anchorY = isoToScreenY(0, bx, by, bz)
+        local sx, anchorY = Bridge.screenPoint(0, bx, by, body:getZ(), CFG.SPEECH.ANCHOR_Z)
         if sx == nil or anchorY == nil then return end
         sx = math.floor(sx)
         anchorY = math.floor(anchorY)
@@ -3502,7 +3854,6 @@ function Bridge.speakText(text)
     Bridge.lastSpokeText = tostring(text)
     Bridge.lastSpokeWhere = "none"
     Bridge.lastSpokeShown = false
-    if type(Bridge.markSpeech) == "function" then Bridge.markSpeech() end
 
     local inCar = BridgeCar ~= nil and BridgeCar.withRed(BridgeData.owner())
         and (not Bridge.alive() or BridgeCar.holdHidden())
@@ -3512,6 +3863,8 @@ function Bridge.speakText(text)
         log("speech held during spawn grace (" .. tostring(math.ceil((Bridge.speakGraceUntil or 0) - Bridge.time)) .. "t): " .. tostring(text))
         return text
     end
+
+    if type(Bridge.markSpeech) == "function" then Bridge.markSpeech() end
 
     Bridge.lastSpokeAt = Bridge.time
 
@@ -3715,6 +4068,46 @@ function Bridge.setWorkShown(id, on)
     end
     log("workShown " .. id .. "=" .. tostring(on == true))
     return id .. "=" .. tostring(on == true)
+end
+
+
+function Bridge.setChore(id, on)
+    if type(id) ~= "string" or not BridgeData.CHORE_SET[id] then return "bad chore: " .. tostring(id) end
+    local map = BridgeData.choresOf(Bridge.store)
+    map[id] = on == true
+    local clean = BridgeData.cleanChores(map) or {}
+    if Bridge.store ~= nil then Bridge.store.chores = clean end
+    if BridgeChores ~= nil and type(BridgeChores.clearStatus) == "function" then
+        pcall(BridgeChores.clearStatus)
+    end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { chores = clean }) end)
+    end
+    log("chore " .. id .. "=" .. tostring(on == true))
+    return tostring(id) .. "=" .. tostring(on == true)
+end
+
+
+function Bridge.setLightHours(id, which, hour)
+    if id ~= "lightsOn" and id ~= "lightsOff" then return "bad light row: " .. tostring(id) end
+    if which ~= "from" and which ~= "to" then return "bad light field: " .. tostring(which) end
+    local h = tonumber(hour)
+    if h == nil or h ~= h then return "bad hour: " .. tostring(hour) end
+    local hours = BridgeData.lightHoursOf(Bridge.store)
+    local sub = hours[id]
+    if sub == nil then sub = { from = 0, to = 0 } end
+    sub[which] = math.floor(h)
+    local clean = BridgeData.cleanLightHours(hours)
+    if clean == nil then return "bad light hours" end
+    if Bridge.store ~= nil then Bridge.store.lightHours = clean end
+    if BridgeChores ~= nil and type(BridgeChores.clearStatus) == "function" then
+        pcall(BridgeChores.clearStatus)
+    end
+    if Bridge.mp then
+        pcall(function() sendClientCommand(BridgeData.owner(), "Bridge", "state", { lightHours = clean }) end)
+    end
+    log("lightHours " .. id .. "." .. which .. "=" .. tostring(clean[id][which]))
+    return id .. "." .. which .. "=" .. tostring(clean[id][which])
 end
 
 
@@ -4100,10 +4493,10 @@ end
 
 function Bridge.genderTaskBusy()
     if BridgeTask ~= nil and BridgeTask.active == true then
-        if BridgeTask.kind == "shower" then return true, "shower" end
+        if BridgeTask.kind == "shower" or BridgeTask.kind == "bath" then return true, "shower" end
         return true, "job"
     end
-    if BridgeWash ~= nil and BridgeWash.state ~= nil and BridgeWash.state ~= "idle" then return true, "shower" end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return true, "shower" end
     if BridgeHeal ~= nil and BridgeHeal.active == true then return true, "heal" end
     return false
 end
@@ -5004,6 +5397,7 @@ CFG.ARMED.COOLDOWN = 3600
 CFG.ARMED.COOLDOWN_RAND = 3600
 
 CFG.ARMED.IDLE = {
+    none = { "ShiftWeight", "ChewNails", "WipeBrow", "PullAtCollar", "WipeHead" },
     ["1h"] = { "IdleExt01_1H", "IdleExt02_1H", "IdleExt03_1H" },
     ["2h"] = { "IdleExt01_2H", "IdleExt02_2H", "IdleExt03_2H" },
     handgun = { "IdleExt01_Handgun", "IdleExt02_Handgun", "IdleExt03_Handgun" },
@@ -5015,7 +5409,7 @@ local function armedIdleBlocked(body, red)
     if BridgeMove.pathing or BridgeMove.moving or BridgeMove.steering or BridgeMove.redMoving then return true end
     if BridgeTask ~= nil and BridgeTask.active == true then return true end
     if BridgeHeal ~= nil and (BridgeHeal.active == true or BridgeHeal.current ~= nil) then return true end
-    if BridgeWash ~= nil and BridgeWash.state ~= "idle" then return true end
+    if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then return true end
     if BridgeInventory ~= nil and BridgeInventory.gestures ~= nil and BridgeInventory.gestures[1] ~= nil then return true end
     if BridgeCar ~= nil and BridgeCar.state ~= "idle" then return true end
     if BridgeFastForward ~= nil and BridgeFastForward.active() then return true end
@@ -5102,15 +5496,33 @@ local function readPlayerMoving(r)
     return r:isPlayerMoving()
 end
 
+local SHOVE_CONTACT = 0.5
+local SHOVE_CONTACT_FAST = 0.8
+local SHOVE_APPROACH = 0.3
+
 local function bodyShoved(r, b)
     local rx, ry = r:getX() - b:getX(), r:getY() - b:getY()
     local d2 = rx * rx + ry * ry
-    local sh = d2 < 1.3 * 1.3 and (r:isRunning() or r:isSprinting())
-    if not sh and d2 < 0.9 * 0.9 then
-        local ok, goes = pcall(readPlayerMoving, r)
-        if ok and goes then sh = true end
+    local fast = false
+    pcall(function() fast = r:isRunning() == true or r:isSprinting() == true end)
+    local sh = d2 < 1.3 * 1.3 and fast
+    local moving = false
+    pcall(function() moving = r:isPlayerMoving() == true end)
+    if not sh and d2 < 0.9 * 0.9 and moving then sh = true end
+
+    local contact = false
+    local d = math.sqrt(d2)
+    if (moving or fast) and d <= (fast and SHOVE_CONTACT_FAST or SHOVE_CONTACT) then
+        contact = true
+        local fx, fy = BridgeMove ~= nil and (BridgeMove.redVx or 0) or 0,
+                       BridgeMove ~= nil and (BridgeMove.redVy or 0) or 0
+        local vl = math.sqrt(fx * fx + fy * fy)
+        if d > 0.01 and vl > 0.01 then
+            local dot = (fx * (b:getX() - r:getX()) + fy * (b:getY() - r:getY())) / (vl * d)
+            contact = dot > SHOVE_APPROACH
+        end
     end
-    return sh
+    return sh, contact
 end
 
 local function bodyHoldPos(b, hx, hy)
@@ -5126,10 +5538,6 @@ end
 
 local function readAsleep(r)
     return r ~= nil and r:isAsleep()
-end
-
-local function bodyWashUpdate(b)
-    return BridgeWash.update(b)
 end
 
 local function bodyFightUpdate(b)
@@ -5390,7 +5798,7 @@ local function updateZombieBody(body)
             Bridge.transferSnapPending = nil
             transferSnap = true
         end
-        local showering = BridgeTask ~= nil and BridgeTask.active == true and BridgeTask.kind == "shower"
+        local showering = BridgeTask ~= nil and BridgeTask.active == true and (BridgeTask.kind == "shower" or BridgeTask.kind == "bath")
         local transferBusy = type(BridgeInventory.herTransferBusy) == "function" and BridgeInventory.herTransferBusy()
         local busy = showering or transferBusy
         local wantSnap = transferSnap or itemsDirtyDue or changed or fullDue
@@ -5502,16 +5910,37 @@ local function updateZombieBody(body)
         or string.sub(asn, 1, 11) == "staggerback" or string.sub(asn, 1, 11) == "hitreaction"
         or string.sub(asn, 1, 11) == "knockeddown" or string.sub(asn, 1, 5) == "getup")
     if asn ~= Bridge.lastAsn and fallen then
-        log("body state " .. tostring(asn) .. " after " .. tostring(Bridge.lastAsn))
+        local onFloor, grapple, bumpFall, knocked, bump, fin = "?", "?", "?", "?", "?", "?"
+        pcall(function() onFloor = tostring(body:isOnFloor()) end)
+        pcall(function() grapple = tostring(body:isReanimatedForGrappleOnly()) end)
+        pcall(function() bumpFall = tostring(body:isBumpFall()) end)
+        pcall(function() knocked = tostring(body:isKnockedDown()) end)
+        pcall(function() bump = tostring(body:getBumpType()) end)
+        pcall(function() fin = tostring(body:getVariableBoolean("BumpAnimFinished")) end)
+        log(string.format("body state %s after %s (onFloor=%s grapple=%s bumpFall=%s knocked=%s bump=%s fin=%s)",
+            tostring(asn), tostring(Bridge.lastAsn), onFloor, grapple, bumpFall, knocked, bump, fin))
         if string.sub(asn, 1, 8) == "falldown" or string.sub(asn, 1, 8) == "onground" then
             local posed = false
             if BridgeTask ~= nil then
                 if BridgeTask.isSeated ~= nil and BridgeTask.isSeated(body) then posed = true end
                 if BridgeTask.isLying ~= nil and BridgeTask.isLying(body) then posed = true end
+                if BridgeTask.active == true and (BridgeTask.kind == "sit" or BridgeTask.kind == "lay") then
+                    local ph = BridgeTask.phase
+                    if ph == "down" or ph == "up" or ph == "sit" or ph == "lie" then posed = true end
+                end
+                if BridgeTask.active == true and BridgeTask.kind == "read"
+                        and BridgeTask.readPosture == "chair"
+                        and (BridgeTask.readPhase == "down" or BridgeTask.readPhase == "read") then posed = true end
             end
             if posed then
                 local where = "while seated"
                 if BridgeTask.isLying ~= nil and BridgeTask.isLying(body) then where = "while lying" end
+                if Bridge.keepHealth ~= nil then pcall(Bridge.keepHealth, body) end
+                if BridgeTask.active == true then
+                    BridgeTask.failCount = (BridgeTask.failCount or 0) + 1
+                    pcall(function() BridgeTask.cancel("pose-fell") end)
+                end
+                if BridgeMove ~= nil and type(BridgeMove.sitFlagOff) == "function" then pcall(BridgeMove.sitFlagOff, body) end
                 if Bridge.notePoseFail("fell " .. where) then return end
             end
         end
@@ -5636,7 +6065,8 @@ local function updateZombieBody(body)
     local climbing = (bump == "ClimbFenceEnd" or bump == "ClimbFenceTall" or bump == "ClimbWindow"
         or bump == "Scramble") or Bridge.time < (BridgeMove.climbUntil or 0)
     local engineDriven = climbing or engineState(asn)
-    if not BridgeMove.pathing and not BridgeMove.moving and not engineDriven then
+    local ladderTask = BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "climbLadder"
+    if not BridgeMove.pathing and not BridgeMove.moving and not engineDriven and not ladderTask then
         if Bridge.holdPos == nil then
             Bridge.holdPos = { body:getX(), body:getY(), body:getZ() }
         end
@@ -5653,9 +6083,10 @@ local function updateZombieBody(body)
 
 
         local shoved = bump == "left" or bump == "right"
+        local bumpContact = (bump == "left" or bump == "right")
         if not shoved and Bridge.pose == nil then
-            local okShoved, sh = pcall(bodyShoved, red, body)
-            if okShoved then shoved = sh end
+            local okShoved, sh, contact = pcall(bodyShoved, red, body)
+            if okShoved then shoved, bumpContact = sh, contact == true end
         end
         if Bridge.pose ~= nil and Bridge.pose.move then
 
@@ -5663,6 +6094,13 @@ local function updateZombieBody(body)
             Bridge.holdPos = { body:getX(), body:getY(), body:getZ() }
         elseif shoved and Bridge.pose == nil then
             Bridge.holdPos = { body:getX(), body:getY(), body:getZ() }
+            if bumpContact then
+                pcall(function()
+                    if BridgeCallout ~= nil and type(BridgeCallout.bumpPush) == "function" then
+                        BridgeCallout.bumpPush()
+                    end
+                end)
+            end
         elseif Bridge.pose ~= nil and Bridge.poseNudged(body) then
 
 
@@ -5697,7 +6135,7 @@ local function updateZombieBody(body)
     if ownerDead then
         if Bridge.mourning ~= nil or Bridge.mournAware(body, red) then
             local m0 = probeT()
-    if not Bridge.mournFrame(body, red) then BridgeMove.update(body) end
+    if not Bridge.mournFrame(body, red) then BridgeRoute.step(body) end
     probeAdd("move", m0, probeT())
             return
         end
@@ -5762,13 +6200,6 @@ local function updateZombieBody(body)
     pcall(function() BridgeMove.seatGuard(body) end)
     pcall(function() BridgeMove.staySitTick(body) end)
 
-    local okWash, washing = pcall(bodyWashUpdate, body)
-    if not okWash then BridgeWash.info = "error: " .. tostring(washing) Bridge.logError("wash", washing) end
-    if okWash and washing then
-        Bridge.pose = nil
-        return
-    end
-
 
 
     local okHeal, healing = true, false
@@ -5777,6 +6208,14 @@ local function updateZombieBody(body)
     if okHeal and healing then
         Bridge.pose = nil
         return
+    end
+
+    if not ownerDead and BridgeChores ~= nil and type(BridgeChores.tick) == "function" then
+        local okCh, chErr = pcall(BridgeChores.tick, body)
+        if not okCh then
+            BridgeChores.info = "error " .. tostring(chErr)
+            Bridge.logError("chores", chErr)
+        end
     end
 
     if not ownerDead and BridgeTask ~= nil and BridgeTask.active then
@@ -5830,7 +6269,7 @@ local function updateZombieBody(body)
     end
 
 
-    if Bridge.mode ~= "follow" and Bridge.target == nil and Bridge.zombieTicks % 60 == 0
+    if Bridge.mode ~= "follow" and Bridge.mode ~= "home" and Bridge.target == nil and Bridge.zombieTicks % 60 == 0
         and Bridge.time >= (Bridge.waitRetryAt or 0)
         and not (BridgeAim ~= nil and BridgeAim.zone.on) then
         local st = Bridge.store
@@ -5840,8 +6279,14 @@ local function updateZombieBody(body)
             local blocked = false
             pcall(function() blocked = BridgeMove.seatBlocks(st.waitX, st.waitY, st.waitZ or 0) end)
             if dx * dx + dy * dy > 4 and not blocked then
-                Bridge.target = { x = st.waitX, y = st.waitY, z = st.waitZ or 0 }
-                Bridge.targetSince = Bridge.time
+                local target = { x = st.waitX, y = st.waitY, z = st.waitZ or 0 }
+                local spec = { owner = "wait", body = body, target = target, reach = 0.7, onTarget = false }
+                local wst = BridgeRoute.request(spec)
+                if wst == "walking" then
+                    BridgeRoute.state.spec = spec
+                    Bridge.target = target
+                    Bridge.targetSince = Bridge.time
+                end
 
 
                 Bridge.pose = nil
@@ -5850,9 +6295,9 @@ local function updateZombieBody(body)
     end
 
 
-    if Bridge.mode ~= "follow" and Bridge.target == nil
+    if Bridge.mode ~= "follow" and Bridge.mode ~= "home" and Bridge.target == nil
             and not (Bridge.pose ~= nil and Bridge.pose.staySit == true) then
-        pcall(function() BridgeMove.seatAside(body) end)
+        pcall(function() BridgeRoute.seatAside(body) end)
     end
 
     if Bridge.follow then
@@ -5912,7 +6357,7 @@ local function updateZombieBody(body)
                 local out = false
                 pcall(function() out = BridgeWeapon.isOut(body) end)
                 if not out then
-                    local anims = { "ShiftWeight", "ChewNails", "WipeBrow", "PullAtCollar", "WipeHead" }
+                    local anims = CFG.ARMED.IDLE.none
                     local pick = anims[1 + ZombRand(#anims)]
                     pcall(function() body:setBumpType(pick) end)
                     log(string.format("idle start %s kind=none t=%d", pick, Bridge.tick))
@@ -5946,7 +6391,7 @@ local function updateZombieBody(body)
 
     BridgeMove.followDebug("main-before-update", body, "call")
     local m1 = probeT()
-    BridgeMove.update(body)
+    BridgeRoute.step(body)
     probeAdd("move", m1, probeT())
     handProbe(body, "frame end")
 end
@@ -6034,6 +6479,8 @@ local function applyLook(z, visuals, rec, who)
         if md.arcadiaRVAuthorizedDiscoveryZombie ~= true then md.arcadiaRVAuthorizedDiscoveryZombie = true end
         if md.RandomZedsExcluded ~= true then md.RandomZedsExcluded = true end
     end)
+    pcall(function() if BridgeCompanion ~= nil then BridgeCompanion.mark(z) end end)
+    pcall(function() if BridgeQuestSurvivors ~= nil then BridgeQuestSurvivors.markCompanion(z) end end)
     local okPid, pid = pcall(z.getPersistentOutfitID, z)
     if okPid then Bridge.touched[z] = pid end
     pcall(z.setNoTeeth, z, true)
@@ -6162,9 +6609,10 @@ local function applyLook(z, visuals, rec, who)
 
     local sit = rec and rec.sit or nil
     local layBump = (sit == "bedasleep" and "LayAsleep") or (sit == "bedawake" and "LayAwake") or nil
-    if sit == "chair" and l.speed < 0.02 then
+    if (sit == "chair" or sit == "chairsleep") and l.speed < 0.02 then
+        local chairBump = sit == "chairsleep" and "SitChairSleep" or "SitChair"
         pcall(z.setCollidable, z, false)
-        pcall(function() if z:getBumpType() ~= "SitChair" then z:setBumpType("SitChair") end end)
+        pcall(function() if z:getBumpType() ~= chairBump then z:setBumpType(chairBump) end end)
         pcall(z.setVariable, z, "SitOnFurnitureStarted", true)
     elseif layBump ~= nil and l.speed < 0.02 then
         pcall(z.setCollidable, z, false)
@@ -6178,12 +6626,29 @@ local function applyLook(z, visuals, rec, who)
 
             pcall(function()
                 local b = tostring(z:getBumpType())
-                if b == "SitChair" or b == "Sit" then z:setBumpType("") end
+                if b == "SitChair" or b == "Sit" or b == "SitChairSleep" then z:setBumpType("") end
                 if b == "LayAwake" or b == "LayAsleep" then
                     z:setCollidable(true)
                     z:setBumpType("")
                 end
             end)
+        end
+    end
+
+    local remote = false
+    pcall(function() remote = z:isRemoteZombie() == true end)
+    if remote then
+        local ladderPhase = rec and rec.ladder or nil
+        if ladderPhase ~= nil then
+            pcall(z.setVariable, z, "SWMLadderPhase", ladderPhase)
+            pcall(z.setCollidable, z, false)
+        else
+            local hadLadder = false
+            pcall(function() hadLadder = z:getVariableString("SWMLadderPhase") ~= nil end)
+            if hadLadder then
+                pcall(z.clearVariable, z, "SWMLadderPhase")
+                pcall(z.setCollidable, z, true)
+            end
         end
     end
 
@@ -6338,6 +6803,7 @@ function Bridge.copyStaleEnd()
 end
 Events.OnTickEvenPaused.Add(function()
     if Bridge == nil then return end
+    if type(Bridge.every) == "function" and not Bridge.every(4) then return end
     pcall(Bridge.copyStaleEnd)
 end)
 
@@ -6719,6 +7185,7 @@ function Bridge.onZombieUpdate(zombie)
     if Bridge.body == nil then
 
         pcall(function() if BridgeKnoxComp ~= nil then BridgeKnoxComp.markOurs(zombie) end end)
+        pcall(function() if BridgeQuestSurvivors ~= nil then BridgeQuestSurvivors.markCompanion(zombie) end end)
         Bridge.body = zombie
         Bridge.kind = "zombie"
         Bridge.clearSpeechOverlay()
@@ -6767,13 +7234,16 @@ CFG.SAFE_COMMANDS = { say = true, voice = true, quiet = true, come = true, follo
     gunselftest = true, targetselftest = true, banditselftest = true, guntalk = true, zscan = true, zsselftest = true, ffselftest = true, bathselftest = true,
     homeselftest = true, sleepselftest = true, sleepfix = true, depositselftest = true,
     friendselftest = true, knoxselftest = true, knoxsurvivorsselftest = true, livingworldselftest = true, theodoreselftest = true, thecompat = true, light = true, sight = true,
-    exercise = true, endurance = true, exhaustion = true, skills = true, task = true, shower = true, sound = true, meet = true,
-    perf = true, gunstate = true, loscombatselftest = true, mourn = true, diag = true, events = true, farmdebug = true,
-    look = true, take = true, sizeselftest = true }
+    exercise = true, endurance = true, exhaustion = true, skills = true, task = true, shower = true, bath = true, sound = true, meet = true,
+    perf = true, gunstate = true, loscombatselftest = true, mourn = true, diag = true, events = true, logdump = true, farmdebug = true,
+    homecache = true,
+    look = true, take = true, sizeselftest = true, chores = true, choresselftest = true,
+    questsurvivorsselftest = true, questsurvivors = true, corpsespot = true, read = true, readselftest = true, eatreset = true,
+    job = true, target = true, ["assert"] = true, scenario = true, wait = true, verbose = true, help = true, waitfor = true, shot = true, profile = true, give = true, wear = true }
 
 
 
-CFG.DEV_MP_COMMANDS = { mood = true, rel = true, gift = true, car = true, places = true }
+CFG.DEV_MP_COMMANDS = { mood = true, rel = true, gift = true, car = true, places = true, corpsespot = true }
 
 
 local function itemselftest()
@@ -6934,7 +7404,28 @@ function Bridge.run(line)
     if cmd == "cities" then return BridgeCallout.citiesCommand(parts[3], parts[4]) end
     if cmd == "home" then return BridgeCallout.homeCommand(parts) end
 
+    if cmd == "corpsespot" then
+        local sub = parts[3]
+        if sub == "here" then
+            local p = BridgeData.owner()
+            local sq = p ~= nil and p:getCurrentSquare() or nil
+            if sq == nil then return "corpsespot: no square" end
+            return Bridge.saveCorpseSpot({ x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+        elseif sub == "set" then
+            return Bridge.saveCorpseSpot({ x = tonumber(parts[4]), y = tonumber(parts[5]), z = tonumber(parts[6]),
+                w = tonumber(parts[7]), h = tonumber(parts[8]) })
+        elseif sub == "clear" then
+            return Bridge.clearCorpseSpot()
+        elseif sub == "status" then
+            local spot = BridgeData.corpseSpotOf(Bridge.store)
+            if spot == nil then return "corpsespot: none" end
+            return string.format("corpsespot: %d,%d z%d %dx%d", spot.x, spot.y, spot.z,
+                tonumber(spot.w) or 1, tonumber(spot.h) or 1)
+        end
+        return "corpsespot: here|set x y z [w h]|clear|status"
+    end
 
+    if BridgeAgent ~= nil and BridgeAgent.handles(cmd) then return BridgeAgent.run(cmd, parts, line) end
 
 
 
@@ -6975,6 +7466,7 @@ function Bridge.run(line)
     if cmd == "stop" then
         Bridge.follow = false
         Bridge.target = nil
+        if BridgeTask ~= nil and BridgeTask.active then BridgeTask.cancel("command") end
         if Bridge.alive() then
             BridgeMove.reset(Bridge.body)
             BridgeFight.reset(Bridge.body)
@@ -6988,6 +7480,11 @@ function Bridge.run(line)
     end
     if cmd == "go" then return Bridge.setMode("follow") end
     if cmd == "wait" then
+        local n = tonumber(parts[3])
+        if n ~= nil then
+            Bridge.cmdWaitUntil = (Bridge.tick or 0) + n
+            return "wait " .. n
+        end
         if parts[3] == "car" then return "car disabled: crash in engine with body inside" end
         return Bridge.setMode("wait")
     end
@@ -7119,12 +7616,103 @@ function Bridge.run(line)
         Bridge.manualUpdate = (parts[3] == "on")
         return "manualUpdate=" .. tostring(Bridge.manualUpdate)
     end
+    if cmd == "target" then cmd = "goto" end
+    if cmd == "tp" then
+        local x, y, z = tonumber(parts[3]), tonumber(parts[4]), tonumber(parts[5])
+        if x == nil or y == nil then return "tp <x> <y> <z>" end
+        if not Bridge.alive() then return "no body" end
+        return Bridge.teleportTo(x, y, z or 0)
+    end
+    if cmd == "ptp" then
+        local x, y, z = tonumber(parts[3]), tonumber(parts[4]), tonumber(parts[5])
+        if x == nil or y == nil then return "ptp <x> <y> <z>" end
+        local red = BridgeData.owner()
+        if red == nil then return "no player" end
+        pcall(function() red:setX(x) red:setY(y) red:setZ(z or 0) end)
+        pcall(function() red:setLastX(x) red:setLastY(y) red:setLastZ(z or 0) end)
+        return string.format("player teleported to %.1f,%.1f,%.1f", x, y, z or 0)
+    end
+    if cmd == "job" then
+        if BridgeTask == nil then return "no task module" end
+        local kind = parts[3]
+        local x, y, z = tonumber(parts[4]), tonumber(parts[5]), tonumber(parts[6])
+        if kind == nil or x == nil or y == nil then return "job <kind> <x> <y> <z>" end
+        if BridgeTask.kinds == nil or BridgeTask.kinds[kind] == nil then return "job: unknown kind " .. tostring(kind) end
+        if not Bridge.alive() then return "no body" end
+        return BridgeTask.start(kind, { { x = x, y = y, z = z or 0 } })
+    end
+    if cmd == "assert" then
+        local name = parts[3] or "bestd"
+        local st = BridgeRoute ~= nil and BridgeRoute.state or nil
+        local target = Bridge.target or (st ~= nil and st.target) or nil
+        local body = Bridge.body
+        local function dist()
+            if body == nil or target == nil then return nil end
+            local dx, dy = body:getX() - target.x, body:getY() - target.y
+            return math.sqrt(dx * dx + dy * dy)
+        end
+        if name == "arrived" then
+            local d = dist()
+            if d == nil then return "assert arrived FAIL no_target" end
+            local reach = (st ~= nil and st.spec ~= nil and tonumber(st.spec.reach)) or 0.7
+            return string.format("assert arrived %s d=%.2f reach=%.2f", d <= reach and "PASS" or "FAIL", d, reach)
+        elseif name == "moving" then
+            local ok = BridgeMove ~= nil and BridgeMove.pathing == true and BridgeMove.pathResult == "Working"
+            return "assert moving " .. (ok and "PASS" or "FAIL") .. " pathing=" .. tostring(BridgeMove ~= nil and BridgeMove.pathing) .. " res=" .. tostring(BridgeMove ~= nil and BridgeMove.pathResult)
+        elseif name == "stuck" then
+            local still = st ~= nil and (st.still or 0) or 0
+            return string.format("assert stuck %s still=%d", still >= 60 and "PASS" or "FAIL", still)
+        elseif name == "nostuck" then
+            local still = st ~= nil and (st.still or 0) or 0
+            return string.format("assert nostuck %s still=%d", still < 60 and "PASS" or "FAIL", still)
+        elseif name == "clear" then
+            local ok = (BridgeTask == nil or BridgeTask.active ~= true) and (BridgeMove == nil or BridgeMove.pathing ~= true)
+            return "assert clear " .. (ok and "PASS" or "FAIL")
+        else
+            local d = dist()
+            return string.format("assert bestd d=%s bestD=%s dSpot=%s still=%s pathFails=%s",
+                d ~= nil and string.format("%.2f", d) or "-", tostring(st ~= nil and st.bestD or nil),
+                tostring(st ~= nil and st.dSpot or nil), tostring(st ~= nil and st.still or 0),
+                tostring(st ~= nil and st.pathFails or 0))
+        end
+    end
+    if cmd == "scenario" then
+        local name = parts[3]
+        if name == nil then return "scenario <name>" end
+        local reader = getFileReader("bridge/scenario-" .. name .. ".txt", false)
+        if reader == nil then return "scenario: no bridge/scenario-" .. name .. ".txt" end
+        local n, firstErr = 0, nil
+        while true do
+            local line = reader:readLine()
+            if line == nil then break end
+            line = string.gsub(line, "^%s+", "")
+            line = string.gsub(line, "%s+$", "")
+            if line ~= "" and string.sub(line, 1, 1) ~= "#" then
+                local ok, res = pcall(function() return Bridge.run("0 " .. line) end)
+                n = n + 1
+                if not ok and firstErr == nil then firstErr = tostring(res) end
+            end
+        end
+        reader:close()
+        if firstErr ~= nil then return "scenario " .. name .. ": " .. n .. " commands, error: " .. firstErr end
+        return "scenario " .. name .. ": " .. n .. " commands"
+    end
+    if cmd == "verbose" then
+        Bridge.verbose = (parts[3] ~= "off") Bridge.verboseOverride = Bridge.verbose
+        return "verbose=" .. tostring(Bridge.verbose)
+    end
     if cmd == "goto" then
         local x, y, z = tonumber(parts[3]), tonumber(parts[4]), tonumber(parts[5])
         if x == nil or y == nil then return "goto needs x y z" end
         if not Bridge.alive() then return "no body" end
         Bridge.follow = false
-        Bridge.target = { x = x, y = y, z = z or 0 }
+        local target = { x = x, y = y, z = z or 0 }
+        local spec = { owner = "goto", body = Bridge.body, target = target, reach = 0.7, onTarget = false }
+        local gst = BridgeRoute.request(spec)
+        if gst == "walking" then
+            BridgeRoute.state.spec = spec
+            Bridge.target = target
+        end
         BridgeMove.pathing = false
         Bridge.holdPos = nil
         return "going"
@@ -7247,6 +7835,33 @@ function Bridge.run(line)
         if BridgeTask ~= nil and BridgeTask.kind == "shower" then phase = tostring(BridgeTask.showerPhase) end
         return string.format("showering=%s phase=%s cooldown_h=%.1f tabas=%s", active, phase, cd or 0,
             tostring(BridgeShower.isTabas()))
+    end
+
+    if cmd == "bath" then
+        if BridgeBath == nil then return "no bath module" end
+        local sub = parts[3]
+        if sub == "reset" or sub == "clear" then
+            BridgeShower.resetBathCooldown()
+            return "bath cooldown cleared"
+        end
+        if sub == "stop" or sub == "off" or sub == "cancel" then
+            if BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "bath" then
+                return "bath " .. tostring(BridgeTask.cancel("command"))
+            end
+            return "not bathing"
+        end
+        if sub == "start" then
+            local faucet, tub, sq, facing = BridgeBath.findNearest()
+            if faucet == nil then return "no bath nearby" end
+            return "bath " .. tostring(BridgeBath.startBath(faucet, tub, nil, sq, facing))
+        end
+        local cd = 0
+        pcall(function() cd = BridgeShower.cooldownLeft(nil) end)
+        local active = BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "bath" and "yes" or "no"
+        local phase = "-"
+        if BridgeTask ~= nil and BridgeTask.kind == "bath" then phase = tostring(BridgeTask.bathPhase) end
+        return string.format("bathing=%s phase=%s cooldown_h=%.1f tabas=%s", active, phase, cd or 0,
+            tostring(BridgeBath.active()))
     end
 
     if cmd == "exercise" then
@@ -7409,6 +8024,10 @@ function Bridge.run(line)
         if mode == "off" then Bridge.eventsOn = false Bridge.eventBuf = {} return "events off" end
         return "events on|off"
     end
+    if cmd == "logdump" then
+        if BridgeLog == nil or type(BridgeLog.dump) ~= "function" then return "logdump: no logger" end
+        return BridgeLog.dump()
+    end
 
     if cmd == "mortal" then
         Bridge.mortal = parts[3] == "on"
@@ -7524,6 +8143,21 @@ function Bridge.run(line)
 
     if cmd == "itemselftest" then return Bridge.itemselftest() end
 
+    if cmd == "read" then
+        if BridgeSkills == nil or type(BridgeSkills.readCommand) ~= "function" then return "read: not loaded" end
+        return BridgeSkills.readCommand(parts)
+    end
+
+    if cmd == "readselftest" then
+        if BridgeSkills == nil or type(BridgeSkills.readselftest) ~= "function" then return "readselftest: not loaded" end
+        return BridgeSkills.readselftest()
+    end
+
+    if cmd == "eatreset" then
+        if BridgeTask == nil or type(BridgeTask.clearEatCooldown) ~= "function" then return "eatreset: not loaded" end
+        return BridgeTask.clearEatCooldown()
+    end
+
     if cmd == "sizeselftest" then
         if BridgeSizeMatterCompat == nil or type(BridgeSizeMatterCompat.selftest) ~= "function" then
             return "sizeselftest SKIP (compat not loaded)"
@@ -7539,6 +8173,16 @@ function Bridge.run(line)
     if cmd == "homeselftest" then
         if BridgeHome == nil then return "home not loaded" end
         return BridgeHome.selftest()
+    end
+
+    if cmd == "choresselftest" then
+        if BridgeChores == nil then return "chores not loaded" end
+        return BridgeChores.selftest()
+    end
+
+    if cmd == "chores" then
+        if BridgeChores == nil then return "chores not loaded" end
+        return BridgeChores.command(parts)
     end
 
     if cmd == "depositselftest" then
@@ -7592,6 +8236,20 @@ function Bridge.run(line)
             return "BridgeKnoxSurvivors not loaded"
         end
         return BridgeKnoxSurvivors.selftest()
+    end
+
+    if cmd == "questsurvivorsselftest" then
+        if BridgeQuestSurvivors == nil or type(BridgeQuestSurvivors.selftest) ~= "function" then
+            return "BridgeQuestSurvivors not loaded"
+        end
+        return BridgeQuestSurvivors.selftest()
+    end
+
+    if cmd == "questsurvivors" then
+        if BridgeQuestSurvivors == nil or type(BridgeQuestSurvivors.status) ~= "function" then
+            return "BridgeQuestSurvivors not loaded"
+        end
+        return BridgeQuestSurvivors.status()
     end
 
     if cmd == "livingworldselftest" then
@@ -7664,6 +8322,15 @@ function Bridge.run(line)
         if sub == "reset" then return BridgeZScan.reset() end
         if sub == "selftest" then return BridgeZScan.selftest() end
         return "zscan status|tags|why|near|trace|debug|on|off|reset|selftest"
+    end
+
+    if cmd == "homecache" then
+        if BridgeHomeCache == nil then return "homecache not loaded" end
+        local sub = parts[3]
+        if sub == nil or sub == "status" then return BridgeHomeCache.statusText() end
+        if sub == "reset" then return BridgeHomeCache.reset() end
+        if sub == "selftest" then return BridgeHomeCache.selftest() end
+        return "homecache status|reset|selftest"
     end
 
     if cmd == "light" then
@@ -8158,7 +8825,9 @@ local function eachCommand(handler)
         line = string.gsub(line, "^%s+", "")
         if line ~= "" then
             local num = tonumber(string.match(line, "^(%d+)"))
-            if num ~= nil then handler(num, line) end
+            if num ~= nil then
+                if handler(num, line) == false then reader:close() return end
+            end
         end
     end
 end
@@ -8186,6 +8855,7 @@ end
 function Bridge.readCommands()
 
     if not Bridge.skipped then Bridge.skipOldCommands() return end
+    if BridgeAgent ~= nil then pcall(BridgeAgent.poll) end if Bridge.cmdWaitUntil ~= nil and (Bridge.tick or 0) < Bridge.cmdWaitUntil then return end
     local ran = false
     local ok, err = pcall(function()
         eachCommand(function(num, line)
@@ -8194,8 +8864,9 @@ function Bridge.readCommands()
                 Bridge.ack = num
                 local okRun, res = pcall(function() return Bridge.run(line) end)
                 if not okRun then res = "error: " .. tostring(res) end
-                Bridge.result = tostring(num) .. ": " .. tostring(res)
+                Bridge.result = tostring(num) .. ": " .. tostring(res) if BridgeAgent ~= nil then BridgeAgent.result(num, res) end
                 log("cmd " .. tostring(num) .. " -> " .. tostring(res))
+                if Bridge.cmdWaitUntil ~= nil and (Bridge.tick or 0) < Bridge.cmdWaitUntil then return false end
             end
         end)
     end)
@@ -8328,13 +8999,16 @@ function Bridge.diagLines()
             add("body_pathing", tostring(BridgeMove.pathing))
             add("body_moving", tostring(BridgeMove.moving))
             add("path_result", BridgeMove.pathResult)
-            pcall(function() add("nav", BridgeMove.navInfo()) end)
+            pcall(function() add("nav", BridgeRoute.navInfo()) end)
             add("obstacle", BridgeMove.obstacle)
             pcall(function() add("doors", BridgeMove.doorInfo()) end)
             add("fight", tostring(BridgeFight.enabled) .. " " .. BridgeFight.state .. " " .. BridgeFight.info)
             pcall(function() add("gun", tostring(BridgeGunfight.assignedId ~= nil) .. " " .. tostring(BridgeGunfight.info)) end)
             add("task", tostring(BridgeTask ~= nil and BridgeTask.active) .. " " .. tostring(BridgeTask ~= nil and BridgeTask.kind)
                 .. " " .. tostring(BridgeTask ~= nil and BridgeTask.phase) .. " " .. tostring(BridgeTask ~= nil and BridgeTask.info or "none"))
+            if BridgeChores ~= nil and type(BridgeChores.statusText) == "function" then
+                pcall(function() add("chores", BridgeChores.statusText()) end)
+            end
             add("fight_target", BridgeFight.targetInfo)
             add("fight_fatigue", string.format("%.2f miss=%.0f crowd=%d", BridgeFight.fatigue or 0, BridgeFight.lastMiss or 0, BridgeFight.crowd or 0))
             add("fight_combat", tostring(BridgeData.combatOf(Bridge.store)) .. " passive=" .. tostring(BridgeFight.mode().passive == true)
@@ -8687,14 +9361,20 @@ function Bridge.ensurePresent()
 
 
 
-    if BridgeData.modeOf(st) ~= "follow" and st.waitX ~= nil then
-        local dx, dy = red:getX() - st.waitX, red:getY() - st.waitY
-        if math.sqrt(dx * dx + dy * dy) > CFG.HOME.NEAR or math.abs(red:getZ() - (st.waitZ or 0)) > 3 then return end
-        Bridge.homeParked = false
-        pcall(Bridge.dropLostBody)
-        local res = Bridge.spawnZombie(st.waitX, st.waitY, st.waitZ)
-        log("companion back at waiting place: " .. tostring(res))
-        return
+    if BridgeData.modeOf(st) ~= "follow" then
+        local wx, wy, wz = st.waitX, st.waitY, st.waitZ
+        if st.lastBodyX ~= nil and st.lastBodyY ~= nil then
+            wx, wy, wz = st.lastBodyX, st.lastBodyY, st.lastBodyZ
+        end
+        if wx ~= nil then
+            local dx, dy = red:getX() - wx, red:getY() - wy
+            if math.sqrt(dx * dx + dy * dy) > CFG.HOME.NEAR or math.abs(red:getZ() - (wz or 0)) > 3 then return end
+            Bridge.homeParked = false
+            pcall(Bridge.dropLostBody)
+            local res = Bridge.spawnZombie(wx, wy, wz)
+            log("companion back at last place: " .. tostring(res))
+            return
+        end
     end
 
     if red:getVehicle() ~= nil then
@@ -8957,9 +9637,22 @@ function Bridge.dropStale(id, oid, x, y, z)
             end
         end
         local found = byId
-        if #found == 0 then found = byOid end
-        if #found == 0 and best ~= nil then found = { best } end
+        local how = "id"
+        if #found == 0 then found = byOid; how = "oid" end
+        if #found == 0 and best ~= nil then found = { best }; how = "position" end
+        Bridge.companionCensus("stale sweep id=" .. tostring(id))
         for _, b in ipairs(found) do
+            local bid, boid, alpha, remote, marked, bx, by, bz = -1, -1, -1, false, false, 0, 0, 0
+            pcall(function() bid = b:getPersistentOutfitID() end)
+            pcall(function() boid = b:getOnlineID() end)
+            pcall(function() alpha = b:getAlpha(0) end)
+            pcall(function() remote = b:isRemoteZombie() == true end)
+            pcall(function() marked = b:getVariableBoolean(CFG.BODY.VAR) == true end)
+            pcall(function() bx, by, bz = b:getX(), b:getY(), b:getZ() end)
+            log(string.format("stale remove match=%s want id=%s oid=%s at=%s,%s,%s got id=%s oid=%s at %d,%d,%d alpha=%.2f remote=%s current=%s marked=%s",
+                how, tostring(id), tostring(oid), tostring(x), tostring(y), tostring(z),
+                tostring(bid), tostring(boid), math.floor(bx), math.floor(by), math.floor(bz),
+                alpha, tostring(remote), tostring(b == Bridge.body), tostring(marked)))
             pcall(function() b:setUseless(true) end)
             pcall(function() b:setNoTeeth(true) end)
             pcall(function() b:setTarget(nil) end)
@@ -8984,6 +9677,49 @@ function Bridge.bodyInClientList(id)
         end
     end)
     return found
+end
+
+
+function Bridge.companionBodies()
+    local out = {}
+    pcall(function()
+        local list = getCell():getZombieList()
+        if list == nil then return end
+        for i = 0, list:size() - 1 do
+            local z = list:get(i)
+            if z ~= nil then
+                local mine = false
+                pcall(function() mine = z:getVariableBoolean(CFG.BODY.VAR) == true end)
+                if mine then
+                    local rec = { z = z, id = -1, oid = -1, alpha = -1, x = 0, y = 0, zz = 0,
+                        remote = false, current = z == Bridge.body }
+                    pcall(function() rec.id = z:getPersistentOutfitID() end)
+                    pcall(function() rec.oid = z:getOnlineID() end)
+                    pcall(function() rec.alpha = z:getAlpha(0) end)
+                    pcall(function() rec.x, rec.y, rec.zz = z:getX(), z:getY(), z:getZ() end)
+                    pcall(function() rec.remote = z:isRemoteZombie() == true end)
+                    out[#out + 1] = rec
+                end
+            end
+        end
+    end)
+    return out
+end
+
+
+function Bridge.companionCensus(tag)
+    local list = Bridge.companionBodies()
+    local parts = {}
+    for i = 1, #list do
+        local b = list[i]
+        parts[#parts + 1] = string.format("%s%d id=%s oid=%s at %d,%d,%d a=%.2f%s",
+            b.current and "*" or "", i, tostring(b.id), tostring(b.oid),
+            math.floor(b.x), math.floor(b.y), math.floor(b.zz), b.alpha,
+            b.remote and " remote" or "")
+    end
+    log(string.format("companion bodies %s: %d%s", tostring(tag), #list,
+        #parts > 0 and (" | " .. table.concat(parts, " | ")) or ""))
+    return list
 end
 
 local function lostReset()
@@ -9042,6 +9778,7 @@ function Bridge.lostBodyCheck()
     pcall(function() loaded = getCell():getGridSquare(x, y, z) ~= nil end)
     log(string.format("body id=%s not in client list for %.1f s, respawn ask %d at %d %d %d (square loaded=%s)",
         tostring(st.bodyId), (Bridge.time - Bridge.lostSince) / 60, Bridge.lostTries, x, y, z, tostring(loaded)))
+    Bridge.companionCensus("lost " .. tostring(st.bodyId) .. " ask " .. tostring(Bridge.lostTries))
     Bridge.spawnAsked = Bridge.time
     Bridge.askedNext = true
 
@@ -9072,6 +9809,7 @@ CFG.MISMATCH.TICKS = 300
 CFG.MISMATCH.STILL = 0.3
 CFG.LADDER = {}
 CFG.LADDER.RADIUS = 1
+CFG.LADDER.RETRY = 10
 CFG.PULL_RETRY = 30
 
 Bridge.floorPull = nil
@@ -9145,42 +9883,6 @@ CFG.LADDER.SPRITES = {
     "pur_ladderw", "pur_hatchw",
 }
 
-local function spriteIsLadder(name)
-    if name == nil then return false end
-    local lower = string.lower(tostring(name))
-    if string.find(lower, "ladder", 1, true) ~= nil then return true end
-    for i = 1, #CFG.LADDER.SPRITES do
-        if string.find(lower, CFG.LADDER.SPRITES[i], 1, true) ~= nil then return true end
-    end
-    return false
-end
-
-local function squareHasLadderFlag(square)
-    if square == nil then return false end
-    for i = 1, #CFG.LADDER.FLAGS do
-        local found = false
-        pcall(function() found = square:has(CFG.LADDER.FLAGS[i]) == true end)
-        if found then return true end
-    end
-    return false
-end
-
-local function objectHasLadderFlag(obj)
-    if obj == nil then return false end
-    local found = false
-    pcall(function()
-        local props = obj:getProperties()
-        if props == nil then return end
-        for i = 1, #CFG.LADDER.FLAGS do
-            if props:has(CFG.LADDER.FLAGS[i]) then
-                found = true
-                return
-            end
-        end
-    end)
-    return found
-end
-
 CFG.CLIMB.FLAGS = { "ClimbRope", "ClimbLadder", "AparosaLadder" }
 
 local function playerIsClimbingRope(red)
@@ -9230,63 +9932,28 @@ function Bridge.climbSignal(red)
     return value
 end
 
-function Bridge.ladderNear(x, y, zFrom, zTo)
-    if x == nil or y == nil then return false end
-    local z1 = zFrom or zTo
-    local z2 = zTo or zFrom
-    if z1 == nil or z2 == nil then return false end
-    local zmin = math.floor(math.min(z1, z2)) - 1
-    local zmax = math.floor(math.max(z1, z2)) + 1
-    local centres = { { x, y } }
-    local red = BridgeData.owner()
-    if red ~= nil then
-        local rx, ry = red:getX(), red:getY()
-        if rx ~= nil and ry ~= nil and (math.abs(rx - x) > 0.01 or math.abs(ry - y) > 0.01) then
-            centres[#centres + 1] = { rx, ry }
-        end
-    end
-    local cell = getCell()
-    if cell == nil then return false end
-    for c = 1, #centres do
-        local bx = math.floor(centres[c][1])
-        local by = math.floor(centres[c][2])
-        for dx = -CFG.LADDER.RADIUS, CFG.LADDER.RADIUS do
-            for dy = -CFG.LADDER.RADIUS, CFG.LADDER.RADIUS do
-                for z = zmin, zmax do
-                    local square = cell:getGridSquare(bx + dx, by + dy, z)
-                    if square ~= nil then
-                        if squareHasLadderFlag(square) then return true end
-                        local objects = nil
-                        pcall(function() objects = square:getObjects() end)
-                        if objects ~= nil then
-                            local count = 0
-                            pcall(function() count = objects:size() end)
-                            for i = 0, count - 1 do
-                                local obj = nil
-                                pcall(function() obj = objects:get(i) end)
-                                if obj ~= nil then
-                                    if objectHasLadderFlag(obj) then return true end
-                                    local name = nil
-                                    pcall(function()
-                                        local sprite = obj:getSprite()
-                                        if sprite ~= nil then name = sprite:getName() end
-                                    end)
-                                    if spriteIsLadder(name) then return true end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return false
-end
-
 function Bridge.onStairs(square)
     if square == nil then return false end
     local on = false
     pcall(function() on = square:HasStairs() == true end)
+    return on
+end
+
+-- True while the player is climbing through a window or over a fence. Unlike
+-- Bridge.climbSignal (rope/ladder only) this covers the barrier climbs that
+-- leave her standing on the far tile.
+function Bridge.barrierClimb(red)
+    if red == nil then return false end
+    local on = false
+    pcall(function()
+        local asn = tostring(red:getActionStateName())
+        if asn == "climbwindow" or asn == "climbfence" then on = true end
+    end)
+    if on then return true end
+    pcall(function()
+        local bump = tostring(red:getBumpType())
+        if bump == "ClimbWindow" or bump == "ClimbFenceEnd" or bump == "ClimbFenceTall" then on = true end
+    end)
     return on
 end
 
@@ -9308,24 +9975,29 @@ function Bridge.floorPullTick(red)
 
     if sig ~= nil then
         if pull == nil then
-            local hasLadder = false
-            pcall(function()
-                hasLadder = Bridge.ladderNear(prevX or x, prevY or y, prevZ or z, z)
-            end)
-            if sig == "rope" or hasLadder then
-                pull = {
-                    fromZ = prevZ or z,
-                    fromX = prevX or x,
-                    fromY = prevY or y,
-                    kind = hasLadder and "ladder" or "sheet rope",
-                    seenAt = now,
-                    endedAt = nil,
-                    lastTryAt = nil,
-                    failedLogged = nil,
-                }
-                Bridge.floorPull = pull
-                log(string.format("vertical: %s climb, z%.2f -> z%.2f (ladder evidence %s)",
-                    pull.kind, pull.fromZ, z, tostring(hasLadder)))
+            local due = Bridge.ladderNearAt == nil or now >= Bridge.ladderNearAt
+            if due then
+                Bridge.ladderNearAt = now + CFG.LADDER.RETRY
+                local hasLadder = false
+                pcall(function()
+                    hasLadder = BridgeLadder.near(prevX or x, prevY or y, prevZ or z, z)
+                end)
+                if sig == "rope" or hasLadder then
+                    pull = {
+                        fromZ = prevZ or z,
+                        fromX = prevX or x,
+                        fromY = prevY or y,
+                        kind = hasLadder and "ladder" or "sheet rope",
+                        seenAt = now,
+                        endedAt = nil,
+                        lastTryAt = nil,
+                        failedLogged = nil,
+                    }
+                    Bridge.floorPull = pull
+                    Bridge.ladderNearAt = nil
+                    log(string.format("vertical: %s climb, z%.2f -> z%.2f (ladder evidence %s)",
+                        pull.kind, pull.fromZ, z, tostring(hasLadder)))
+                end
             end
         else
             pull.seenAt = now
@@ -9338,11 +10010,12 @@ function Bridge.floorPullTick(red)
         return
     end
 
+    Bridge.ladderNearAt = nil
     pull = Bridge.floorPull
     if pull == nil and prevZ ~= nil and math.abs(z - prevZ) >= 0.9 then
         local hasLadder = false
         pcall(function()
-            hasLadder = Bridge.ladderNear(prevX or x, prevY or y, prevZ, z)
+            hasLadder = BridgeLadder.near(prevX or x, prevY or y, prevZ, z)
         end)
         if hasLadder then
             pull = {
@@ -9363,8 +10036,8 @@ function Bridge.floorPullTick(red)
     if Bridge.floorPull == nil then
         local body = Bridge.body
         local mismatch = false
+        local bodyZ = nil
         if body ~= nil and Bridge.mode == "follow" and Bridge.drivable() then
-            local bodyZ = nil
             pcall(function() bodyZ = body:getZ() end)
             mismatch = bodyZ ~= nil and math.abs(z - bodyZ) >= 0.9
         end
@@ -9376,20 +10049,51 @@ function Bridge.floorPullTick(red)
             end)
         end
         if mismatch and not stairs and (Bridge.walk60 or 0) < CFG.MISMATCH.STILL then
-            if Bridge.floorMismatchSince == nil then Bridge.floorMismatchSince = now end
+            if Bridge.floorMismatchSince == nil then
+                Bridge.floorMismatchSince = now
+                if Bridge.verbose then
+                    log(string.format("vertical: mismatch start z=%.2f bodyZ=%.2f stairs=%s walk60=%.2f",
+                        z, bodyZ or -1, tostring(stairs), Bridge.walk60 or 0))
+                end
+            end
             if now - Bridge.floorMismatchSince >= CFG.MISMATCH.TICKS then
-                Bridge.floorPull = {
-                    fromZ = body:getZ(),
-                    fromX = body:getX(),
-                    fromY = body:getY(),
-                    kind = "floor",
-                    seenAt = now,
-                    endedAt = now,
-                    lastTryAt = nil,
-                    failedLogged = nil,
-                }
+                local route, down, ladder = nil, nil, nil
+                pcall(function()
+                    if BridgeLadder ~= nil and type(BridgeLadder.findRoute) == "function" then
+                        route, down, ladder = BridgeLadder.findRoute(body, math.floor(z))
+                    end
+                end)
+                if route ~= nil then
+                    Bridge.floorPull = {
+                        fromZ = body:getZ(),
+                        fromX = body:getX(),
+                        fromY = body:getY(),
+                        kind = "ladder",
+                        down = down,
+                        route = route,
+                        ladder = ladder,
+                        seenAt = now,
+                        endedAt = now,
+                        lastTryAt = nil,
+                        failedLogged = nil,
+                    }
+                    log(string.format("vertical: floor mismatch for %d ticks, ladder route down=%s (z=%.2f bodyZ=%.2f)",
+                        CFG.MISMATCH.TICKS, tostring(down), z, bodyZ or -1))
+                else
+                    Bridge.floorPull = {
+                        fromZ = body:getZ(),
+                        fromX = body:getX(),
+                        fromY = body:getY(),
+                        kind = "floor",
+                        seenAt = now,
+                        endedAt = now,
+                        lastTryAt = nil,
+                        failedLogged = nil,
+                    }
+                    log(string.format("vertical: floor mismatch for %d ticks, pulling her (z=%.2f bodyZ=%.2f stairs=%s walk60=%.2f)",
+                        CFG.MISMATCH.TICKS, z, bodyZ or -1, tostring(stairs), Bridge.walk60 or 0))
+                end
                 Bridge.floorMismatchSince = nil
-                log(string.format("vertical: floor mismatch for %d ticks, pulling her", CFG.MISMATCH.TICKS))
             end
         else
             Bridge.floorMismatchSince = nil
@@ -9407,8 +10111,9 @@ function Bridge.floorPullTick(red)
             elseif now - pull.seenAt > CFG.MAX_PENDING then
                 Bridge.floorPull = nil
                 log("vertical: pull timed out")
-            elseif Bridge.mode ~= "follow" then
+            elseif Bridge.mode ~= "follow" and Bridge.mode ~= "wait" then
                 Bridge.floorPull = nil
+            elseif Bridge.mode == "wait" then
             elseif BridgeTask ~= nil and BridgeTask.active == true then
                 Bridge.floorPull = nil
             elseif BridgeCar ~= nil and BridgeCar.busy() then
@@ -9420,7 +10125,8 @@ function Bridge.floorPullTick(red)
                     local inCar = red:getVehicle() ~= nil
                     local onStairs = Bridge.onStairs(red:getCurrentSquare())
                     playerReady = prevZ ~= nil and math.abs(z - prevZ) < 0.05
-                        and not moving and not inCar and not onStairs
+                        and not inCar and not onStairs
+                        and (pull.kind == "ladder" or not moving)
                 end)
                 if not playerReady and not pull.settleLogged then
                     pull.settleLogged = true
@@ -9432,19 +10138,26 @@ function Bridge.floorPullTick(red)
                     and BridgeMove.cross == nil and BridgeMove.pendingClimb == nil then
                     if pull.lastTryAt == nil or now - pull.lastTryAt >= CFG.PULL_RETRY then
                         pull.lastTryAt = now
-                        local result = Bridge.teleportToRed()
-                        if result == "teleported" then
-                            if pull.kind ~= "floor"
-                                and BridgeCallout ~= nil and type(BridgeCallout.climb) == "function" then
-                                pcall(function()
-                                    BridgeCallout.climb(z >= pull.fromZ and "up" or "down")
-                                end)
+                        local handled = false
+                        if pull.kind == "ladder" then
+                            pcall(function() handled = BridgeLadder.tryFollowClimb(red, z, pull) == true end)
+                        end
+                        if not handled then
+                            local result = Bridge.teleportToRed()
+                            if result == "teleported" then
+                                if pull.kind ~= "floor"
+                                    and BridgeCallout ~= nil and type(BridgeCallout.climb) == "function" then
+                                    pcall(function()
+                                        BridgeCallout.climb(z >= pull.fromZ and "up" or "down")
+                                    end)
+                                end
+                                Bridge.floorPull = nil
+                                Bridge.floorMismatchSince = nil
+                                if BridgeRoute ~= nil then BridgeRoute.reset() end
+                            elseif not pull.failedLogged then
+                                pull.failedLogged = true
+                                log("vertical: pull failed: " .. tostring(result))
                             end
-                            Bridge.floorPull = nil
-                            Bridge.floorMismatchSince = nil
-                        elseif not pull.failedLogged then
-                            pull.failedLogged = true
-                            log("vertical: pull failed: " .. tostring(result))
                         end
                     end
                 end
@@ -9640,6 +10353,16 @@ function Bridge.view3D(pn)
         if ok and n == "first" then return false end
     end
     return false
+end
+
+function Bridge.screenPoint(pn, x, y, z, lift)
+    lift = lift or 0
+    if Bridge.screenProject ~= nil and Bridge.view3D(pn) then
+        local sx, sy = Bridge.screenProject(pn, x, y, z, lift)
+        if sx ~= nil and sy ~= nil then return sx, sy end
+        return nil
+    end
+    return isoToScreenX(pn, x, y, z + lift), isoToScreenY(pn, x, y, z + lift)
 end
 
 function Bridge.stuckDiagnostics()
@@ -9925,7 +10648,7 @@ function Bridge.onTick()
     end
 
 
-    if BridgeBandits ~= nil and BridgeBandits.corpseTick ~= nil then pcall(BridgeBandits.corpseTick) end
+    if BridgeBandits ~= nil and BridgeBandits.corpseTick ~= nil and Bridge.every(4) then pcall(BridgeBandits.corpseTick) end
 
 
 
@@ -10349,6 +11072,23 @@ function Bridge.onServerCommand(module, command, args)
         if args.existed then Bridge.askedNext = nil end
     elseif command == "stale" then
 
+        if type(args) == "table" then
+            local parts = {}
+            if type(args.items) == "table" then
+                for i = 1, #args.items do
+                    local it = args.items[i]
+                    if type(it) == "table" then
+                        parts[#parts + 1] = string.format("id=%s oid=%s at=%s,%s,%s",
+                            tostring(it.id), tostring(it.oid), tostring(it.x), tostring(it.y), tostring(it.z))
+                    end
+                end
+            else
+                parts[1] = string.format("id=%s oid=%s at=%s,%s,%s",
+                    tostring(args.id), tostring(args.oid), tostring(args.x), tostring(args.y), tostring(args.z))
+            end
+            log("stale from server: " .. tostring(#parts) .. " " .. table.concat(parts, " | "))
+        end
+
         if type(args.items) == "table" then
             local n = 0
             for _, it in ipairs(args.items) do
@@ -10375,6 +11115,7 @@ function Bridge.onServerCommand(module, command, args)
         end
     elseif command == "despawned" then
         Bridge.result = "server despawned body, found=" .. tostring(args.found)
+        log(Bridge.result)
         if Bridge.claimParked ~= nil then Bridge.claimAnswer() end
     elseif command == "claimCleared" then
         Bridge.result = "server took away " .. tostring(args.n) .. " companions for the claim"
@@ -10521,6 +11262,15 @@ Bridge.zombieUpdateHandler = timedZombieUpdate
 
 local function onZombieCreateVoice(z)
     if Bridge.creating and z ~= nil then pcall(BridgeVoice.ensure, z) end
+    if z == nil then return end
+    local mine, mark = false, -1
+    pcall(function() mine = z:getVariableBoolean(CFG.BODY.VAR) == true end)
+    pcall(function() mark = z:getPersistentOutfitID() end)
+    local issued = false
+    if mark > 0 and BridgeRemnant ~= nil and type(BridgeRemnant.hasMark) == "function" then
+        pcall(function() issued = BridgeRemnant.hasMark(mark) == true end)
+    end
+    if mine or issued then Bridge.companionCensus("create id=" .. tostring(mark)) end
 end
 
 Events.OnZombieUpdate.Add(Bridge.zombieUpdateHandler)

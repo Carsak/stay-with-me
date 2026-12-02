@@ -17,7 +17,34 @@ BridgeWorkSelect.MAX_STAINS = 80
 BridgeWorkSelect.MAX_PLANTS = 80
 BridgeWorkSelect.MAX_LOOT_ITEMS = 80
 BridgeWorkSelect.MAX_CORPSES = 40
-BridgeWorkSelect.MAX_DOORS = 80
+BridgeWorkSelect.MAX_DOORS = 25
+BridgeWorkSelect.MAX_WINDOWS = 25
+BridgeWorkSelect.MAX_CURTAINS = 25
+BridgeWorkSelect.MAX_LIGHTS = 25
+
+local SCAN_TTL_MS = 120000
+
+local function scanRect(b, pad)
+    pad = pad or 0
+    return { x1 = b.x1 - pad, y1 = b.y1 - pad, x2 = b.x2 + pad, y2 = b.y2 + pad, z = b.z }
+end
+
+local function scanSquares(b, pad)
+    if b == nil then return {} end
+    local out = nil
+    pcall(function() out = BridgeWorkSelect.objectChunk(scanRect(b, pad), SCAN_TTL_MS) end)
+    return out or {}
+end
+
+local function scanSquaresLive(b, pad)
+    if b == nil then return {} end
+    local out = nil
+    pcall(function() out = BridgeWorkSelect.objectChunk(scanRect(b, pad), 0) end)
+    return out or {}
+end
+
+BridgeWorkSelect.scanRect = scanRect
+BridgeWorkSelect.scanSquares = scanSquares
 
 local function acquireLock()
     if BridgeWorkSelect.lockCount == 0 then
@@ -114,6 +141,9 @@ function UI:start(b)
     if targets == nil then targets = def.collect(b) end
     self:close()
     if #targets == 0 then
+        if BridgeLog ~= nil and BridgeLog.on() then
+            print("[BridgeWorkSelect] none " .. tostring(kind) .. " " .. tostring(def.noneSay))
+        end
         if Bridge ~= nil then Bridge.speak(def.noneSay) end
         return
     end
@@ -221,7 +251,26 @@ function UI:releaseControllerFocus()
     self.controller = false
 end
 
+local function overOtherUI(self)
+    local mx, my = getMouseX(), getMouseY()
+    local tip = nil
+    pcall(function() tip = UIManager.getToolTip() end)
+    local yes = false
+    pcall(function()
+        local uis = UIManager.getUI()
+        for i = uis:size() - 1, 0, -1 do
+            local ui = uis:get(i)
+            if ui ~= nil and ui ~= self and ui ~= tip and ui:isVisible() and ui:isPointOver(mx, my) then
+                yes = true
+                return
+            end
+        end
+    end)
+    return yes
+end
+
 function UI:onMouseDownOutside(x, y)
+    if overOtherUI(self) then return true end
     if self.controller then self:releaseControllerFocus() end
     if self.awaitDest then
         local sq = self:pickSquare()
@@ -248,6 +297,11 @@ function UI:onMouseMoveOutside(dx, dy)
 end
 
 function UI:onMouseUpOutside(x, y)
+    if overOtherUI(self) then
+        self.dragging = false
+        self.startX, self.startY, self.endX, self.endY = nil, nil, nil, nil
+        return true
+    end
     return self:confirmSelection()
 end
 
@@ -414,15 +468,15 @@ end
 function BridgeWorkSelect.treesIn(b)
     local list = {}
     if b == nil then return list end
-    for x = b.x1, b.x2 do
-        for y = b.y1, b.y2 do
-            local sq = getCell():getGridSquare(x, y, b.z)
-            if sq ~= nil then
-                local t = nil
-                pcall(function() t = sq:getTree() end)
-                if t ~= nil and t:getObjectIndex() >= 0 then
-                    list[#list + 1] = { x = x, y = y, z = b.z }
-                end
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local t = rec.tree
+        if t ~= nil then
+            local idx = -1
+            pcall(function() idx = t:getObjectIndex() end)
+            if idx >= 0 then
+                list[#list + 1] = { x = rec.x, y = rec.y, z = rec.z }
             end
         end
     end
@@ -432,16 +486,16 @@ end
 function BridgeWorkSelect.plantsIn(b)
     local list = {}
     if b == nil or BridgePlants == nil then return list end
-    for x = b.x1, b.x2 do
-        for y = b.y1, b.y2 do
-            local sq = getCell():getGridSquare(x, y, b.z)
-            if sq ~= nil then
-                local have = false
-                pcall(function()
-                    have = BridgePlants.squareGrass(sq) or BridgePlants.squareBush(sq)
-                end)
-                if have then list[#list + 1] = { x = x, y = y, z = b.z } end
-            end
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            local have = false
+            pcall(function()
+                have = BridgePlants.squareGrass(sq) or BridgePlants.squareBush(sq)
+            end)
+            if have then list[#list + 1] = { x = rec.x, y = rec.y, z = rec.z } end
         end
     end
     return list
@@ -450,21 +504,18 @@ end
 function BridgeWorkSelect.stainsIn(b)
     local list = {}
     if b == nil then return list end
-    for x = b.x1, b.x2 do
-        for y = b.y1, b.y2 do
-            local sq = getCell():getGridSquare(x, y, b.z)
-            if sq ~= nil then
-                local have = false
-
-
-
-                if BridgeClean ~= nil and BridgeClean.squareCleanKind ~= nil then
-                    pcall(function() have = BridgeClean.squareCleanKind(sq) ~= nil end)
-                elseif BridgeTask ~= nil and BridgeTask.squareCleanKind ~= nil then
-                    pcall(function() have = BridgeTask.squareCleanKind(sq) ~= nil end)
-                end
-                if have then list[#list + 1] = { x = x, y = y, z = b.z } end
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            local have = false
+            if BridgeClean ~= nil and BridgeClean.squareCleanKind ~= nil then
+                pcall(function() have = BridgeClean.squareCleanKind(sq) ~= nil end)
+            elseif BridgeTask ~= nil and BridgeTask.squareCleanKind ~= nil then
+                pcall(function() have = BridgeTask.squareCleanKind(sq) ~= nil end)
             end
+            if have then list[#list + 1] = { x = rec.x, y = rec.y, z = rec.z } end
         end
     end
     return list
@@ -476,6 +527,9 @@ local function lootAllowedContainer(c, o)
     pcall(function()
         if o ~= nil and instanceof(o, "IsoThumpable") and o:isLockedToCharacter(BridgeData.owner()) then ok = false end
     end)
+    if ok and o ~= nil and BridgeWash ~= nil and type(BridgeWash.isFeedingTrough) == "function" then
+        pcall(function() if BridgeWash.isFeedingTrough(o) then ok = false end end)
+    end
     if ok and BridgeInventory ~= nil then
         pcall(function() if BridgeInventory.inBody(c) or BridgeInventory.isHers(c) then ok = false end end)
     end
@@ -509,64 +563,60 @@ function BridgeWorkSelect.lootTargets(b, cap)
             wantVeh = BridgeData.lootOption(Bridge.store, "lootVehicles") == true
         end
     end)
-    for x = b.x1, b.x2 do
-        for y = b.y1, b.y2 do
-            if #list >= cap then return list end
-            local sq = nil
-            pcall(function() sq = getCell():getGridSquare(x, y, b.z) end)
-            if sq ~= nil then
-                pcall(function()
-                    local function scan(objs)
-                        if objs == nil then return end
-                        for i = 0, objs:size() - 1 do
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
+        if #list >= cap then return list end
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            local function scan(objs)
+                if type(objs) ~= "table" then return end
+                for j = 1, #objs do
+                    if #list >= cap then return end
+                    local o = objs[j]
+                    if o ~= nil then
+                        local n = 0
+                        pcall(function() n = o:getContainerCount() end)
+                        for k = 0, n - 1 do
                             if #list >= cap then return end
-                            local o = objs:get(i)
-                            if o ~= nil then
-                                local n = 0
-                                pcall(function() n = o:getContainerCount() end)
-                                for j = 0, n - 1 do
-                                    if #list >= cap then return end
-                                    local c = nil
-                                    pcall(function() c = o:getContainerByIndex(j) end)
-                                    if c ~= nil and lootAllowedContainer(c, o) then
-                                        addLootTarget(list, seen, x, y, b.z, "obj", c, lootRef(c))
-                                    end
-                                end
-                            end
-                        end
-                    end
-                    scan(sq:getObjects())
-                    scan(sq:getSpecialObjects())
-                end)
-                pcall(function()
-                    if not wantCorpse then return end
-                    local mv = sq:getStaticMovingObjects()
-                    if mv == nil then return end
-                    for i = 0, mv:size() - 1 do
-                        if #list >= cap then return end
-                        local so = mv:get(i)
-                        if so ~= nil then
                             local c = nil
-                            pcall(function() c = so:getContainer() end)
-                            if c ~= nil then
-                                local animal = false
-                                pcall(function() animal = instanceof(so, "IsoDeadBody") and so:isAnimal() end)
-                                if not animal and lootAllowedContainer(c, so) then
-                                    addLootTarget(list, seen, x, y, b.z, "body", c, lootRef(c))
-                                end
+                            pcall(function() c = o:getContainerByIndex(k) end)
+                            if c ~= nil and lootAllowedContainer(c, o) then
+                                addLootTarget(list, seen, rec.x, rec.y, rec.z, "obj", c, lootRef(c))
                             end
                         end
                     end
-                end)
-                pcall(function()
-                    if not wantVeh then return end
-                    local veh = sq:getVehicleContainer()
-                    if veh == nil or seenVeh[veh] then return end
+                end
+            end
+            scan(rec.objects)
+            scan(rec.special)
+            if wantCorpse then
+                local mv = rec.staticMoving or {}
+                for j = 1, #mv do
+                    if #list >= cap then break end
+                    local so = mv[j]
+                    if so ~= nil then
+                        local c = nil
+                        pcall(function() c = so:getContainer() end)
+                        if c ~= nil then
+                            local animal = false
+                            pcall(function() animal = instanceof(so, "IsoDeadBody") and so:isAnimal() end)
+                            if not animal and lootAllowedContainer(c, so) then
+                                addLootTarget(list, seen, rec.x, rec.y, rec.z, "body", c, lootRef(c))
+                            end
+                        end
+                    end
+                end
+            end
+            if wantVeh then
+                local veh = nil
+                pcall(function() veh = sq:getVehicleContainer() end)
+                if veh ~= nil and not seenVeh[veh] then
                     seenVeh[veh] = true
                     local pc = 0
                     pcall(function() pc = veh:getPartCount() end)
                     for pi = 0, pc - 1 do
-                        if #list >= cap then return end
+                        if #list >= cap then break end
                         local part = nil
                         pcall(function() part = veh:getPartByIndex(pi) end)
                         if part ~= nil then
@@ -580,27 +630,24 @@ function BridgeWorkSelect.lootTargets(b, cap)
                             local access = true
                             pcall(function() access = red == nil or veh:canAccessContainer(pi, red) ~= false end)
                             if c ~= nil and trunk and access then
-                                addLootTarget(list, seen, x, y, b.z, "veh", c, lootRef(c))
+                                addLootTarget(list, seen, rec.x, rec.y, rec.z, "veh", c, lootRef(c))
                             end
                         end
                     end
-                end)
-                pcall(function()
-                    local wobs = sq:getWorldObjects()
-                    if wobs == nil then return end
-                    local have, c = false, nil
-                    for i = 0, wobs:size() - 1 do
-                        local wo = wobs:get(i)
-                        local item = wo ~= nil and wo:getItem() or nil
-                        if item ~= nil then
-                            if c == nil then pcall(function() c = item:getContainer() end) end
-                            have = true
-                        end
-                    end
-                    if have and c ~= nil then
-                        addLootTarget(list, seen, x, y, b.z, "floor", c, nil)
-                    end
-                end)
+                end
+            end
+            local wobs = rec.world or {}
+            local have, wc = false, nil
+            for j = 1, #wobs do
+                local wo = wobs[j]
+                local item = wo ~= nil and wo:getItem() or nil
+                if item ~= nil then
+                    if wc == nil then pcall(function() wc = item:getContainer() end) end
+                    have = true
+                end
+            end
+            if have and wc ~= nil then
+                addLootTarget(list, seen, rec.x, rec.y, rec.z, "floor", wc, nil)
             end
         end
     end
@@ -715,40 +762,46 @@ function BridgeWorkSelect.corpsesIn(b)
     local list = {}
     if b == nil then return list end
     local seen = {}
-    for x = b.x1, b.x2 do
-        for y = b.y1, b.y2 do
-            local sq = nil
-            pcall(function() sq = getCell():getGridSquare(x, y, b.z) end)
-            if sq ~= nil then
-                pcall(function()
-                    local burn = false
-                    pcall(function() burn = sq:has(IsoFlagType.burning) == true end)
-                    if burn then return end
-                    local mv = sq:getStaticMovingObjects()
-                    local n = (mv and mv:size() or 0)
-                    for i = 0, n - 1 do
-                        local c = mv:get(i)
-                        if c ~= nil and instanceof(c, "IsoDeadBody") and not c:isAnimal() then
-                            local id = nil
-                            pcall(function() id = c:getObjectIDAsLong() end)
-                            if type(id) ~= "number" or id == 0 then
-                                id = nil
-                                pcall(function()
-                                    local v = c:getObjectID()
-                                    if type(v) == "number" and v ~= 0 then id = v end
-                                end)
-                            end
-                            if id == nil then id = x .. ":" .. y .. ":" .. i end
-                            local key = tostring(id)
-                            if not seen[key] then
-                                seen[key] = true
-                                list[#list + 1] = { x = x, y = y, z = b.z }
-                            end
+    local scanned, raw, dup, animal, burnSq = 0, 0, 0, 0, 0
+    local squares = scanSquaresLive(b, 0)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            scanned = scanned + 1
+            local burn = false
+            pcall(function() burn = sq:has(IsoFlagType.burning) == true end)
+            if burn then
+                burnSq = burnSq + 1
+            else
+                local mv = rec.staticMoving or {}
+                local n = #mv
+                local sqRaw, sqKept = 0, 0
+                for j = 1, n do
+                    local c = mv[j]
+                    if c ~= nil and instanceof(c, "IsoDeadBody") then
+                        sqRaw = sqRaw + 1
+                        raw = raw + 1
+                        if c:isAnimal() then
+                            animal = animal + 1
+                        elseif seen[c] then
+                            dup = dup + 1
+                        else
+                            seen[c] = true
+                            list[#list + 1] = { x = rec.x, y = rec.y, z = rec.z }
+                            sqKept = sqKept + 1
                         end
                     end
-                end)
+                end
+                if sqRaw > 0 and BridgeLog ~= nil and BridgeLog.on() then
+                    log(string.format("corpsesIn sq=%d,%d mv=%d dead=%d kept=%d", rec.x, rec.y, n, sqRaw, sqKept))
+                end
             end
         end
+    end
+    if BridgeLog ~= nil and BridgeLog.on() then
+        log(string.format("corpsesIn rect=%d,%d..%d,%d z%d squares=%d dead=%d kept=%d dup=%d animal=%d burnSq=%d",
+            b.x1, b.y1, b.x2, b.y2, b.z, scanned, raw, #list, dup, animal, burnSq))
     end
     return list
 end
@@ -781,6 +834,8 @@ function BridgeWorkSelect.doorsIn(b, mode)
         return x >= b.x1 and x <= b.x2 and y >= b.y1 and y <= b.y2
     end
     local seen = {}
+    local scanned = 0
+    local found, openCount = 0, 0
     local function add(door, sq)
         if door == nil or seen[door] then return end
         local parts = doorPartObjects(door)
@@ -795,8 +850,39 @@ function BridgeWorkSelect.doorsIn(b, mode)
             pcall(function() inBox = inside(osq:getX(), osq:getY()) end)
         end
         if not inBox then return end
+        found = found + 1
         local open = false
-        pcall(function() open = door:IsOpen() == true end)
+        local dkey = nil
+        pcall(function() dkey = BridgeDoors ~= nil and BridgeDoors.key(door) or nil end)
+        local rec = dkey ~= nil and BridgeMove ~= nil and BridgeMove.doorState
+            and BridgeMove.doorState[dkey] or nil
+        if rec ~= nil and (Bridge.time or 0) - (rec.at or 0) < 600 then
+            open = rec.open == true
+        else
+            pcall(function() open = door:IsOpen() == true end)
+            if not open then
+                for i = 1, #parts do
+                    local p = parts[i]
+                    if p ~= nil and p ~= door then
+                        local po = false
+                        pcall(function() po = p:IsOpen() == true end)
+                        if po then
+                            open = true
+                            log(string.format("doorOpen alt part open @%d,%d",
+                                dsq and dsq:getX() or -1, dsq and dsq:getY() or -1))
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if open then openCount = openCount + 1 end
+        local idx = -1
+        pcall(function() idx = door:getObjectIndex() end)
+        if dsq ~= nil and BridgeLog ~= nil and BridgeLog.on() then
+            log(string.format("doorFound @%d,%d open=%s idx=%d mode=%s", dsq:getX(), dsq:getY(),
+                tostring(open), idx, tostring(mode)))
+        end
         if mode == "open" and open then return end
         if mode ~= "open" and not open then return end
         if #list >= BridgeWorkSelect.MAX_DOORS then return end
@@ -807,44 +893,290 @@ function BridgeWorkSelect.doorsIn(b, mode)
         pcall(function() north = door:getNorth() == true end)
         list[#list + 1] = { x = anchor:getX(), y = anchor:getY(), z = anchor:getZ(), north = north }
     end
-    local cell = getCell()
-    for x = b.x1 - 1, b.x2 + 1 do
-        for y = b.y1 - 1, b.y2 + 1 do
-            local sq = nil
-            pcall(function() sq = cell:getGridSquare(x, y, b.z) end)
-            if sq ~= nil then
-                pcall(function()
-                    local objs = sq:getObjects()
-                    if objs ~= nil then
-                        for i = 0, objs:size() - 1 do
-                            local o = objs:get(i)
-                            if o ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(o) then add(o, sq) end
-                        end
-                    end
-                end)
-                pcall(function()
-                    local objs = sq:getSpecialObjects()
-                    if objs ~= nil then
-                        for i = 0, objs:size() - 1 do
-                            local o = objs:get(i)
-                            if o ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(o) then add(o, sq) end
-                        end
-                    end
-                end)
-                pcall(function()
-                    local objs = sq:getWorldObjects()
-                    if objs ~= nil then
-                        for i = 0, objs:size() - 1 do
-                            local o = objs:get(i)
-                            if o ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(o) then add(o, sq) end
-                        end
-                    end
-                end)
+    local squares = scanSquares(b, 1)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            scanned = scanned + 1
+            local function scanList(objs)
+                if type(objs) ~= "table" then return end
+                for j = 1, #objs do
+                    local o = objs[j]
+                    if o ~= nil and BridgeDoors ~= nil and BridgeDoors.isDoor(o) then add(o, sq) end
+                end
             end
+            scanList(rec.objects)
+            scanList(rec.special)
+            scanList(rec.world)
         end
+    end
+    if BridgeLog ~= nil and BridgeLog.on() then
+        log(string.format("doorsIn rect=%d,%d..%d,%d z%d squares=%d mode=%s found=%d open=%d kept=%d",
+            b.x1, b.y1, b.x2, b.y2, b.z, scanned, tostring(mode), found, openCount, #list))
     end
     return list
 end
+
+local function addWindow(list, seen, obj, sq, north, inside, wantOpen)
+    if obj == nil or seen[obj] then return end
+    seen[obj] = true
+    local keep = false
+    pcall(function()
+        keep = obj:IsOpen() == wantOpen and obj:isDestroyed() ~= true and obj:isSmashed() ~= true
+            and obj:isBarricaded() ~= true and obj:getObjectIndex() >= 0
+    end)
+    if not keep then return end
+    local anchor, opp = sq, nil
+    pcall(function()
+        anchor = obj:getSquare() or sq
+        opp = obj:getOppositeSquare()
+    end)
+    if anchor == nil then return end
+    local inBox = inside(anchor:getX(), anchor:getY())
+    if not inBox and opp ~= nil then pcall(function() inBox = inside(opp:getX(), opp:getY()) end) end
+    if not inBox then return end
+    local isNorth = north == true
+    pcall(function() isNorth = obj:getNorth() == true end)
+    if #list >= BridgeWorkSelect.MAX_WINDOWS then return end
+    list[#list + 1] = { x = anchor:getX(), y = anchor:getY(), z = anchor:getZ(), north = isNorth, obj = obj }
+end
+
+
+local objectChunkCache = {}
+
+BridgeWorkSelect.chunkStats = { rebuild = 0, hit = 0, squares = 0 }
+
+function BridgeWorkSelect.takeChunkStats()
+    local s = BridgeWorkSelect.chunkStats
+    BridgeWorkSelect.chunkStats = { rebuild = 0, hit = 0, squares = 0 }
+    return s
+end
+
+local function objectChunkNowMs()
+    local v = 0
+    pcall(function() v = getTimestampMs() end)
+    v = tonumber(v) or 0
+    if v <= 0 and Bridge ~= nil then v = math.floor((Bridge.time or 0) * 1000 / 60) end
+    return v
+end
+
+local function objectChunkKey(rect)
+    return tostring(rect.x1) .. ":" .. tostring(rect.y1) .. ":" .. tostring(rect.x2)
+        .. ":" .. tostring(rect.y2) .. ":" .. tostring(rect.z)
+end
+
+function BridgeWorkSelect.clearChunks()
+    objectChunkCache = {}
+end
+
+function BridgeWorkSelect.objectChunk(rect, ttl)
+    if rect == nil then return {} end
+    local key = objectChunkKey(rect)
+    local now = objectChunkNowMs()
+    local st = BridgeWorkSelect.chunkStats
+    local hit = objectChunkCache[key]
+    if hit ~= nil and ttl ~= nil and ttl > 0 and (now - hit.at) < ttl then
+        st.hit = st.hit + 1
+        return hit.squares
+    end
+    local squares = {}
+    local cell = nil
+    pcall(function() cell = getCell() end)
+    if cell == nil then return squares end
+    local function copyList(list, out)
+        if list == nil then return end
+        local n = 0
+        pcall(function() n = list:size() end)
+        for i = 0, n - 1 do
+            local o = nil
+            pcall(function() o = list:get(i) end)
+            if o ~= nil then out[#out + 1] = o end
+        end
+    end
+    for x = rect.x1, rect.x2 do
+        for y = rect.y1, rect.y2 do
+            local sq = nil
+            pcall(function() sq = cell:getGridSquare(x, y, rect.z) end)
+            if sq ~= nil then
+                local rec = { x = x, y = y, z = rect.z, sq = sq, objects = {}, special = {}, world = {},
+                    winNorth = nil, winSouth = nil, tree = nil, hutch = nil, staticMoving = {}, trough = nil }
+                pcall(function() copyList(sq:getObjects(), rec.objects) end)
+                pcall(function() copyList(sq:getSpecialObjects(), rec.special) end)
+                pcall(function() copyList(sq:getWorldObjects(), rec.world) end)
+                pcall(function() copyList(sq:getStaticMovingObjects(), rec.staticMoving) end)
+                pcall(function() rec.tree = sq:getTree() end)
+                pcall(function() rec.hutch = sq:getHutch() end)
+                if CFeedingTroughSystem ~= nil and CFeedingTroughSystem.instance ~= nil then
+                    pcall(function() rec.trough = CFeedingTroughSystem.instance:getLuaObjectOnSquare(sq) end)
+                end
+                if BridgeDoors ~= nil and type(BridgeDoors.windowOnEdge) == "function" then
+                    pcall(function() rec.winNorth = BridgeDoors.windowOnEdge(sq, true) end)
+                    pcall(function() rec.winSouth = BridgeDoors.windowOnEdge(sq, false) end)
+                end
+                squares[#squares + 1] = rec
+            end
+        end
+    end
+    objectChunkCache[key] = { at = now, squares = squares }
+    st.rebuild = st.rebuild + 1
+    st.squares = st.squares + #squares
+    return squares
+end
+
+
+function BridgeWorkSelect.windowsIn(b, mode)
+    local list = {}
+    if b == nil then return list end
+    local wantOpen = mode ~= "open"
+    local inside = function(x, y)
+        return x >= b.x1 and x <= b.x2 and y >= b.y1 and y <= b.y2
+    end
+    local seen = {}
+    local squares = scanSquares(b, 1)
+    local function scanObjects(objs, sq)
+        if type(objs) ~= "table" then return end
+        for j = 1, #objs do
+            local o = objs[j]
+            if o ~= nil then
+                local isWin = false
+                pcall(function() isWin = instanceof(o, "IsoWindow") end)
+                if isWin then
+                    local north = false
+                    pcall(function() north = o:getNorth() == true end)
+                    addWindow(list, seen, o, sq, north, inside, wantOpen)
+                end
+            end
+        end
+    end
+    for i = 1, #squares do
+        if #list >= BridgeWorkSelect.MAX_WINDOWS then return list end
+        local rec = squares[i]
+        if rec.winNorth ~= nil then addWindow(list, seen, rec.winNorth, rec.sq, true, inside, wantOpen) end
+        if rec.winSouth ~= nil then addWindow(list, seen, rec.winSouth, rec.sq, false, inside, wantOpen) end
+        scanObjects(rec.objects, rec.sq)
+        scanObjects(rec.special, rec.sq)
+        scanObjects(rec.world, rec.sq)
+    end
+    return list
+end
+
+
+local function addCurtain(list, seen, obj, sq, mode, inside)
+    if obj == nil or seen[obj] then return end
+    seen[obj] = true
+    if BridgeDoors == nil or type(BridgeDoors.curtainBlocked) ~= "function" then return end
+    if BridgeDoors.curtainBlocked(obj) ~= nil then return end
+    local open = BridgeDoors.curtainOpen(obj)
+    if open == nil then return end
+    local wantOpen = mode ~= "open"
+    if open ~= wantOpen then return end
+    local anchor, opp = sq, nil
+    pcall(function()
+        anchor = obj:getSquare() or sq
+        opp = obj:getOppositeSquare()
+    end)
+    if anchor == nil then return end
+    local inBox = inside(anchor:getX(), anchor:getY())
+    if not inBox and opp ~= nil then pcall(function() inBox = inside(opp:getX(), opp:getY()) end) end
+    if not inBox then return end
+    if #list >= BridgeWorkSelect.MAX_CURTAINS then return end
+    list[#list + 1] = { x = anchor:getX(), y = anchor:getY(), z = anchor:getZ(), north = false, obj = obj }
+end
+
+
+function BridgeWorkSelect.curtainsIn(b, mode)
+    local list = {}
+    if b == nil then return list end
+    local inside = function(x, y)
+        return x >= b.x1 and x <= b.x2 and y >= b.y1 and y <= b.y2
+    end
+    local seen = {}
+    local squares = scanSquares(b, 1)
+    local function scanCurtains(objs, sq)
+        if type(objs) ~= "table" then return end
+        for j = 1, #objs do
+            local o = objs[j]
+            if o ~= nil then
+                local isCur = false
+                pcall(function() isCur = instanceof(o, "IsoCurtain") end)
+                if isCur then addCurtain(list, seen, o, sq, mode, inside) end
+            end
+        end
+    end
+    local function scanParent(objs, sq)
+        if type(objs) ~= "table" then return end
+        for j = 1, #objs do
+            local o = objs[j]
+            if o ~= nil then
+                local isParent = false
+                pcall(function() isParent = instanceof(o, "IsoWindow") or instanceof(o, "IsoDoor") end)
+                if isParent then
+                    local c = nil
+                    pcall(function() c = o:HasCurtains() end)
+                    if c ~= nil then addCurtain(list, seen, c, sq, mode, inside) end
+                end
+            end
+        end
+    end
+    for i = 1, #squares do
+        if #list >= BridgeWorkSelect.MAX_CURTAINS then return list end
+        local rec = squares[i]
+        scanCurtains(rec.objects, rec.sq)
+        scanCurtains(rec.special, rec.sq)
+        scanCurtains(rec.world, rec.sq)
+        scanParent(rec.objects, rec.sq)
+        scanParent(rec.special, rec.sq)
+        scanParent(rec.world, rec.sq)
+    end
+    return list
+end
+
+
+function BridgeWorkSelect.lightsIn(b, mode)
+    local list = {}
+    if b == nil then return list end
+    local wantOn = mode == "open"
+    local seen = {}
+    local inside = function(x, y)
+        return x >= b.x1 and x <= b.x2 and y >= b.y1 and y <= b.y2
+    end
+    local scanned, kept = 0, 0
+    local squares = scanSquares(b, 1)
+    for i = 1, #squares do
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil and #list < BridgeWorkSelect.MAX_LIGHTS then
+            scanned = scanned + 1
+            local function scan(listObj)
+                if type(listObj) ~= "table" then return end
+                for j = 1, #listObj do
+                    local o = listObj[j]
+                    if o ~= nil and instanceof(o, "IsoLightSwitch") and not seen[o] then
+                        seen[o] = true
+                        local can, on, idx = false, false, -1
+                        pcall(function() can = o:canSwitchLight() == true end)
+                        pcall(function() on = o:isActivated() == true end)
+                        pcall(function() idx = o:getObjectIndex() end)
+                        if can and idx >= 0 and on ~= wantOn and inside(sq:getX(), sq:getY()) then
+                            kept = kept + 1
+                            list[#list + 1] = { x = sq:getX(), y = sq:getY(), z = sq:getZ(), obj = o }
+                        end
+                    end
+                end
+            end
+            scan(rec.objects)
+            scan(rec.special)
+            scan(rec.world)
+        end
+    end
+    if BridgeLog ~= nil and BridgeLog.on() then
+        log(string.format("lightsIn rect=%d,%d..%d,%d z%d squares=%d mode=%s kept=%d",
+            b.x1, b.y1, b.x2, b.y2, b.z, scanned, tostring(mode), kept))
+    end
+    return list
+end
+
 
 function BridgeWorkSelect.troughsIn(b)
     local out = {}
@@ -853,53 +1185,55 @@ function BridgeWorkSelect.troughsIn(b)
     local seen = {}
     local z = math.floor(tonumber(b.z) or 0)
     local max = 10
-    for x = b.x1, b.x2 do
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
         if #out >= max then return out end
-        for y = b.y1, b.y2 do
-            if #out >= max then return out end
-            local sq = nil
-            pcall(function() sq = getCell():getGridSquare(x, y, z) end)
-            if sq ~= nil then
-                local lua = nil
-                pcall(function() lua = CFeedingTroughSystem.instance:getLuaObjectOnSquare(sq) end)
-                if lua ~= nil then
-                    local master = nil
-                    pcall(function()
-                        local lx, ly = tonumber(lua.linkedX), tonumber(lua.linkedY)
-                        if lx ~= nil and ly ~= nil and lx > 0 and ly > 0 then
-                            local msq = getCell():getGridSquare(lx, ly, z)
-                            if msq ~= nil then
-                                master = CFeedingTroughSystem.instance:getLuaObjectOnSquare(msq)
-                            end
-                        end
-                    end)
-                    local use = master or lua
-                    if seen[use] ~= true then
-                        seen[use] = true
-                        local iso = nil
-                        pcall(function() iso = use:getIsoObject() end)
-                        if iso ~= nil then
-                            local water, maxWater = nil, nil
-                            pcall(function() water = tonumber(iso:getWater()) end)
-                            pcall(function() maxWater = tonumber(iso:getMaxWater()) end)
-                            if water == nil and use.water ~= nil then water = tonumber(use.water) end
-                            if maxWater == nil and use.maxWater ~= nil then maxWater = tonumber(use.maxWater) end
-                            local feed, maxFeed = 0, 0
-                            pcall(function() feed = iso:getCurrentFeedAmount() or 0 end)
-                            pcall(function() maxFeed = iso:getMaxFeed() or 0 end)
-                            local lowWater = maxWater ~= nil and maxWater > 0
-                                and water ~= nil and water < maxWater * 0.5
-                            local lowFeed = maxFeed ~= nil and maxFeed > 0 and feed < maxFeed * 0.5
-                            if lowWater or lowFeed then
-                                out[#out + 1] = {
-                                    x = tonumber(use.x) or x,
-                                    y = tonumber(use.y) or y,
-                                    z = tonumber(use.z) or z,
-                                    trough = iso,
-                                    lua = use,
-                                }
-                            end
-                        end
+        local rec = squares[i]
+        local lua = rec.trough
+        if lua ~= nil then
+            local master = nil
+            pcall(function()
+                local lx, ly = tonumber(lua.linkedX), tonumber(lua.linkedY)
+                if lx ~= nil and ly ~= nil and lx > 0 and ly > 0 then
+                    local msq = getCell():getGridSquare(lx, ly, z)
+                    if msq ~= nil then
+                        master = CFeedingTroughSystem.instance:getLuaObjectOnSquare(msq)
+                    end
+                end
+            end)
+            local use = master or lua
+            if seen[use] ~= true then
+                seen[use] = true
+                local iso = nil
+                pcall(function() iso = use:getIsoObject() end)
+                if iso ~= nil then
+                    local tx = tonumber(use.x) or rec.x
+                    local ty = tonumber(use.y) or rec.y
+                    local tz = tonumber(use.z) or z
+                    local lowWater, lowFeed = false, false
+                    if BridgeTask ~= nil and type(BridgeTask.troughNeedInfo) == "function" then
+                        lowWater, lowFeed = BridgeTask.troughNeedInfo({ x = tx, y = ty, z = tz, trough = iso })
+                    else
+                        local water, maxWater = nil, nil
+                        pcall(function() water = tonumber(iso:getWater()) end)
+                        pcall(function() maxWater = tonumber(iso:getMaxWater()) end)
+                        if water == nil and use.water ~= nil then water = tonumber(use.water) end
+                        if maxWater == nil and use.maxWater ~= nil then maxWater = tonumber(use.maxWater) end
+                        local feed, maxFeed = 0, 0
+                        pcall(function() feed = iso:getCurrentFeedAmount() or 0 end)
+                        pcall(function() maxFeed = iso:getMaxFeed() or 0 end)
+                        lowWater = maxWater ~= nil and maxWater > 0
+                            and water ~= nil and water < maxWater * 0.5
+                        lowFeed = maxFeed ~= nil and maxFeed > 0 and feed < maxFeed * 0.5
+                    end
+                    if lowWater or lowFeed then
+                        out[#out + 1] = {
+                            x = tx,
+                            y = ty,
+                            z = tz,
+                            trough = iso,
+                            lua = use,
+                        }
                     end
                 end
             end
@@ -1010,42 +1344,45 @@ function BridgeWorkSelect.hutchesIn(b)
     if type(b) ~= "table" then return out end
     local seen = {}
     local z = math.floor(tonumber(b.z) or 0)
-    for x = b.x1, b.x2 do
-        if #out >= BridgeWorkSelect.MAX_HUTCHES then return out end
-        for y = b.y1, b.y2 do
-            if #out >= BridgeWorkSelect.MAX_HUTCHES then return out end
-            local sq = nil
-            pcall(function() sq = getCell():getGridSquare(x, y, z) end)
-            if sq ~= nil then
-                local h = nil
-                pcall(function() h = sq:getHutch() end)
-                if h == nil then
-                    pcall(function()
-                        local objs = sq:getObjects()
-                        if objs == nil then return end
-                        for i = 0, objs:size() - 1 do
-                            local o = objs:get(i)
-                            if o ~= nil and instanceof(o, "IsoHutch") then h = o break end
-                        end
-                    end)
-                end
-                local m = BridgeWorkSelect.hutchMaster(h)
-                if m ~= nil then
-                    local mx, my, mz = nil, nil, nil
-                    pcall(function() mx, my, mz = m:getX(), m:getY(), m:getZ() end)
-                    local key = tostring(mx) .. "," .. tostring(my) .. "," .. tostring(mz)
-                    if seen[key] ~= true then
-                        seen[key] = true
-                        local info = BridgeWorkSelect.hutchInfo(m)
-                        if info ~= nil and info.needsWork then
-                            local t = BridgeWorkSelect.hutchTarget(m)
-                            if t ~= nil then out[#out + 1] = t end
-                        end
+    local found, needWork, needEggs, capHit = 0, 0, 0, false
+    local squares = scanSquares(b, 0)
+    for i = 1, #squares do
+        if #out >= BridgeWorkSelect.MAX_HUTCHES then capHit = true break end
+        local rec = squares[i]
+        local sq = rec.sq
+        if sq ~= nil then
+            local h = rec.hutch
+            if h == nil then
+                pcall(function()
+                    local objs = rec.objects or {}
+                    for j = 1, #objs do
+                        local o = objs[j]
+                        if o ~= nil and instanceof(o, "IsoHutch") then h = o break end
+                    end
+                end)
+            end
+            local m = BridgeWorkSelect.hutchMaster(h)
+            if m ~= nil then
+                local mx, my, mz = nil, nil, nil
+                pcall(function() mx, my, mz = m:getX(), m:getY(), m:getZ() end)
+                local key = tostring(mx) .. "," .. tostring(my) .. "," .. tostring(mz)
+                if seen[key] ~= true then
+                    seen[key] = true
+                    found = found + 1
+                    local info = BridgeWorkSelect.hutchInfo(m)
+                    if info ~= nil and info.needsWork then
+                        needWork = needWork + 1
+                        if info.needsEggs == true then needEggs = needEggs + 1 end
+                        local t = BridgeWorkSelect.hutchTarget(m)
+                        if t ~= nil then out[#out + 1] = t end
                     end
                 end
             end
         end
     end
+    log(string.format("hutchesIn found=%d needWork=%d needEggs=%d out=%d capHit=%s box=%s,%s,%s,%s,z%s",
+        found, needWork, needEggs, #out, tostring(capHit),
+        tostring(b.x1), tostring(b.y1), tostring(b.x2), tostring(b.y2), tostring(b.z)))
     return out
 end
 
@@ -1107,16 +1444,58 @@ BridgeWorkSelect.kinds = {
     openDoors = {
         collect = function(b) return BridgeWorkSelect.doorsIn(b, "open") end,
         max = BridgeWorkSelect.MAX_DOORS,
-        maxSide = 10,
+        maxSide = 12,
         min = 1,
         noneSay = "JobNoDoorsOpen",
     },
     closeDoors = {
         collect = function(b) return BridgeWorkSelect.doorsIn(b, "close") end,
         max = BridgeWorkSelect.MAX_DOORS,
-        maxSide = 10,
+        maxSide = 12,
         min = 1,
         noneSay = "JobNoDoorsClose",
+    },
+    closeWindows = {
+        collect = function(b) return BridgeWorkSelect.windowsIn(b, "close") end,
+        max = BridgeWorkSelect.MAX_WINDOWS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoWindowsOpen",
+    },
+    openWindows = {
+        collect = function(b) return BridgeWorkSelect.windowsIn(b, "open") end,
+        max = BridgeWorkSelect.MAX_WINDOWS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoWindowsClose",
+    },
+    openCurtains = {
+        collect = function(b) return BridgeWorkSelect.curtainsIn(b, "open") end,
+        max = BridgeWorkSelect.MAX_CURTAINS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoCurtainsClose",
+    },
+    closeCurtains = {
+        collect = function(b) return BridgeWorkSelect.curtainsIn(b, "close") end,
+        max = BridgeWorkSelect.MAX_CURTAINS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoCurtainsOpen",
+    },
+    lightsOn = {
+        collect = function(b) return BridgeWorkSelect.lightsIn(b, "open") end,
+        max = BridgeWorkSelect.MAX_LIGHTS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoLights",
+    },
+    lightsOff = {
+        collect = function(b) return BridgeWorkSelect.lightsIn(b, "close") end,
+        max = BridgeWorkSelect.MAX_LIGHTS,
+        maxSide = 12,
+        min = 1,
+        noneSay = "JobNoLights",
     },
     digFurrows = {
         collect = function(b) return BridgeGardening.furrowSpots(b) end,
@@ -1149,15 +1528,20 @@ BridgeWorkSelect.kinds = {
     tendAnimals = {
         collect = function(b)
             local out = {}
+            local hutchN, animalN = 0, 0
             if BridgeTask ~= nil and BridgeTask.HUTCHCARE_ENABLED == 1 then
                 local list = BridgeWorkSelect.hutchesIn(b)
+                hutchN = #list
                 for i = 1, #list do out[#out + 1] = list[i] end
             end
             if BridgeTask ~= nil and BridgeTask.PET_ANIMALS_ENABLED == 1
                     and BridgeAnimalCare ~= nil and type(BridgeAnimalCare.targetsIn) == "function" then
                 local list = BridgeAnimalCare.targetsIn(b)
+                animalN = #list
                 for i = 1, #list do out[#out + 1] = list[i] end
             end
+            log(string.format("tend collect hutches=%d animals=%d total=%d box=%s,%s,%s,%s,z%s",
+                hutchN, animalN, #out, tostring(b.x1), tostring(b.y1), tostring(b.x2), tostring(b.y2), tostring(b.z)))
             return out
         end,
         max = (BridgeWorkSelect.MAX_HUTCHES or 10) + 10,
@@ -1191,7 +1575,9 @@ function BridgeWorkSelect.sortTargets(targets)
         local cell = getCell()
         for _, t in ipairs(targets) do
             local k = nil
-            pcall(function() k = BridgeDoors.enclosureKey(cell:getGridSquare(t.x, t.y, t.z)) end)
+            if type(t) == "table" and tonumber(t.x) ~= nil and tonumber(t.y) ~= nil and tonumber(t.z) ~= nil then
+                pcall(function() k = BridgeDoors.enclosureKey(cell:getGridSquare(t.x, t.y, t.z)) end)
+            end
             keys[t] = k
         end
     end
@@ -1201,7 +1587,11 @@ function BridgeWorkSelect.sortTargets(targets)
             local sc = keys[c] == bodyKey
             if sa ~= sc then return sa end
         end
-        return (a.x - ox) ^ 2 + (a.y - oy) ^ 2 < (c.x - ox) ^ 2 + (c.y - oy) ^ 2
+        local ax, ay = tonumber(a.x), tonumber(a.y)
+        local cx, cy = tonumber(c.x), tonumber(c.y)
+        if ax == nil or ay == nil then return cx ~= nil and cy ~= nil end
+        if cx == nil or cy == nil then return false end
+        return (ax - ox) ^ 2 + (ay - oy) ^ 2 < (cx - ox) ^ 2 + (cy - oy) ^ 2
     end)
 end
 
@@ -1225,6 +1615,8 @@ function BridgeWorkSelect.begin(playerObj, kind)
     if kind == "tendAnimals" and BridgeTask.HUTCHCARE_ENABLED ~= 1
             and BridgeTask.PET_ANIMALS_ENABLED ~= 1 then return nil end
     if (kind == "openDoors" or kind == "closeDoors") and BridgeTask.DOORS_ENABLED ~= 1 then return nil end
+    if (kind == "openCurtains" or kind == "closeCurtains") and BridgeTask.CURTAINS_ENABLED ~= 1 then return nil end
+    if (kind == "closeWindows" or kind == "openWindows") and BridgeTask.WINDOWS_ENABLED ~= 1 then return nil end
     if BridgeWorkSelect.active ~= nil then BridgeWorkSelect.active:close() end
     local ui = UI:new(playerObj, kind)
     BridgeWorkSelect.active = ui

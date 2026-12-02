@@ -2167,6 +2167,15 @@ local function markStandHold(body)
 end
 
 
+local function smokeFx(body, tx, ty)
+    if body == nil then return end
+    local compat = rawget(_G, "BridgeMuzzleSmokeCompat")
+    if compat ~= nil and type(compat.burst) == "function" then
+        pcall(compat.burst, body, tx, ty)
+    end
+end
+
+
 local function shotFx(body, gun, kind, target)
     plant(body, "NA_Fire" .. kind)
     pcall(function() body:setVariable(FIRE.VAR, false) end)
@@ -2178,6 +2187,9 @@ local function shotFx(body, gun, kind, target)
     if fx ~= nil and type(fx.shot) == "function" then
         pcall(fx.shot, body, target, gun, kind)
     end
+    local tx, ty = nil, nil
+    if target ~= nil then pcall(function() tx, ty = target:getX(), target:getY() end) end
+    smokeFx(body, tx, ty)
 end
 
 
@@ -2345,7 +2357,7 @@ end
 
 local function fire(body)
     local item = BridgeGunfight.gunItem
-    local gun = BridgeGunRules.ggsShotDesc(BridgeGunfight.gun, item)
+    local gun = BridgeGunRules.shotDesc(BridgeGunfight.gun, item)
     local t = BridgeGunfight.target
     if item == nil or gun == nil or t == nil then return end
     if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then Bridge.itemsChanged() end
@@ -3447,9 +3459,11 @@ end
 local function needOf(body, gun, items)
     local now = Bridge.time or 0
     local rounds = BridgeGunfight.rounds or 0
+    local needTtl = 30
+    if BridgePerf ~= nil and type(BridgePerf.age) == "function" then needTtl = BridgePerf.age("needAmmo", 30) end
     if BridgeGunfight.needAmmo ~= nil and BridgeGunfight.needAmmoAt ~= nil
         and BridgeGunfight.needRounds == rounds
-        and now - BridgeGunfight.needAmmoAt < 30 then
+        and now - BridgeGunfight.needAmmoAt < needTtl then
         return BridgeGunfight.needAmmo
     end
     local need = refillNeed(body, gun, items)
@@ -4691,8 +4705,8 @@ local function reloadFleeMove(body, red, mode, S)
         end
         BridgeGunfight.reloadFleeStartX, BridgeGunfight.reloadFleeStartY = bx, by
         BridgeGunfight.reloadFleeStuckAt = now
-        if BridgeNav ~= nil and BridgeNav.newState ~= nil then
-            BridgeGunfight.reloadFleeNav = BridgeNav.newState()
+        if BridgeRoute ~= nil and BridgeRoute.newState ~= nil then
+            BridgeGunfight.reloadFleeNav = BridgeRoute.newState()
             BridgeGunfight.reloadFleeNav.progressAt = now
             BridgeGunfight.reloadFleeNav.since = now
         end
@@ -4744,14 +4758,14 @@ local function reloadFleeMove(body, red, mode, S)
     end
 
     local nav = BridgeGunfight.reloadFleeNav
-    if nav ~= nil and BridgeNav ~= nil then
+    if nav ~= nil and BridgeRoute ~= nil then
         local goalD = math.sqrt(BridgeGunRules.dist2(body:getX(), body:getY(), gx, gy))
         if nav.bestD == nil or goalD < nav.bestD - 0.3 then
             nav.bestD = goalD
             nav.progressAt = now
             nav.pathFails = 0
         end
-        local stall = BridgeNav.stall(body, nav, {
+        local stall = BridgeRoute.stall(body, nav, {
             ticks = 90,
             move = 0.3,
             exempt = function()
@@ -4763,7 +4777,7 @@ local function reloadFleeMove(body, red, mode, S)
         if stall == "stalled" then
             local px, py = nil, nil
             pcall(function()
-                local point = BridgeNav.detour(body, gx, gy, bz, nav, { step = 1.6, ticks = 150 })
+                local point = BridgeRoute.detour(body, gx, gy, bz, nav, { step = 1.6, ticks = 150 })
                 if point ~= nil then px, py = point.x, point.y end
             end)
             local safe = px ~= nil and standoffClear(body, px, py, bz)
@@ -4797,16 +4811,16 @@ local function reloadFleeMove(body, red, mode, S)
                 return false
             end
         end
-        local pf = BridgeNav.notePathFail(nav, { limit = 2 })
+        local pf = BridgeRoute.notePathFail(nav, { limit = 2 })
         if pf == "failed" then
-            U.vlog("reload flee path failed " .. tostring(BridgeNav.blockedReason()))
+            U.vlog("reload flee path failed " .. tostring(BridgeRoute.blockedReason()))
             BridgeGunfight.reloadFleeHoldUntil = now + 60
             clearReloadFleeMove(body)
             return false
         end
-        local prog = BridgeNav.progress(nav, { noProgress = 300, timeout = 600 })
+        local prog = BridgeRoute.progress(nav, { noProgress = 300, timeout = 600 })
         if prog == "timeout" then
-            U.vlog("reload flee no progress " .. tostring(BridgeNav.blockedReason()))
+            U.vlog("reload flee no progress " .. tostring(BridgeRoute.blockedReason()))
             BridgeGunfight.reloadFleeHoldUntil = now + 60
             clearReloadFleeMove(body)
             return false
@@ -5168,7 +5182,7 @@ end
 
 
 local function standoffDetourTick(body, red, threat, mode, retreatAt, now)
-    if BridgeMove == nil or threat == nil or BridgeNav == nil then return false end
+    if BridgeMove == nil or threat == nil or BridgeRoute == nil then return false end
     local untilAt = BridgeGunfight.standoffDetourUntil
     if untilAt ~= nil then
         local gx, gy, gz = BridgeGunfight.standoffDetourX, BridgeGunfight.standoffDetourY, BridgeGunfight.standoffDetourZ
@@ -5192,12 +5206,12 @@ local function standoffDetourTick(body, red, threat, mode, retreatAt, now)
     end
     local nav = BridgeGunfight.standoffNav
     if nav == nil then
-        nav = BridgeNav.newState()
+        nav = BridgeRoute.newState()
         nav.since = now
         nav.progressAt = now
         BridgeGunfight.standoffNav = nav
     end
-    local stall = BridgeNav.stall(body, nav, {
+    local stall = BridgeRoute.stall(body, nav, {
         ticks = 60,
         move = 0.3,
         exempt = function()
@@ -5209,7 +5223,7 @@ local function standoffDetourTick(body, red, threat, mode, retreatAt, now)
     if stall ~= "stalled" then return false end
     local px, py = nil, nil
     pcall(function()
-        local p = BridgeNav.detour(body, threat:getX(), threat:getY(), threat:getZ(), nav,
+        local p = BridgeRoute.detour(body, threat:getX(), threat:getY(), threat:getZ(), nav,
             { step = 1.6, ticks = 150 })
         if p ~= nil then px, py = p.x, p.y end
     end)
@@ -5930,6 +5944,16 @@ BridgeGunfight.lastShotTarget = nil
     end
 
     if t == nil then
+        if Bridge.mode == "home" and BridgeGunfight.reloadStage == nil
+                and BridgeGunfight.magCareStage == nil and BridgeGunfight.ammoItem == nil
+                and BridgeGunfight.fireUntil == nil then
+            if BridgeGunfight.drawn then BridgeGunfight.stow(body) end
+            BridgeGunfight.meleeFallback = false
+            BridgeGunfight.stance = "gun"
+            BridgeGunfight.state = "idle"
+            BridgeGunfight.info = "home: no target"
+            return false
+        end
         if BridgeGunfight.standoffMoving then return true end
         U.stopReposition(body)
         local gunUse = BridgeData.gunUseOf(Bridge.store)
@@ -6590,6 +6614,7 @@ function BridgeGunfight.onFx(args)
     end
     local body = U.bodyById(args.id)
     if body == nil then return end
+    smokeFx(body, args.ax, args.ay)
     local kind = args.kind
     if (kind ~= "Rifle" and kind ~= "Handgun") then
         kind = BridgeGunfight.gun and BridgeGunfight.gun.kind or "Handgun"

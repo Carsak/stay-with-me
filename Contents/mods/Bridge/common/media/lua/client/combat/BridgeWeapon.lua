@@ -199,6 +199,27 @@ end
 
 
 
+function BridgeWeapon.rebindAttached(body)
+    if body == nil then return nil end
+    local at = nil
+    pcall(function() at = body:getAttachedItems() end)
+    if at == nil then return nil end
+    for i = 0, at:size() - 1 do
+        local it = at:getItemByIndex(i)
+        if it ~= nil then
+            local slot, set, defType = BridgeWeapon.slotFor(body, it)
+            if slot ~= nil then
+                BridgeWeapon.attached = { slot = slot, item = it, set = set, defType = defType }
+                BridgeWeapon.verified = nil
+                return it
+            end
+        end
+    end
+    BridgeWeapon.attached = nil
+    return nil
+end
+
+
 function BridgeWeapon.slotIn(worn, item)
     local slot, set, defType = nil, nil, nil
     pcall(function()
@@ -323,6 +344,7 @@ local function clearHands(body)
         if s ~= nil and (s == p or isHandWeapon(s)) then body:setSecondaryHandItem(nil) end
     end)
 end
+BridgeWeapon.clearHands = clearHands
 
 
 function BridgeWeapon.draw(body)
@@ -863,7 +885,7 @@ function BridgeWeapon.canMove(body, inFight, stuck)
             if BridgeWeapon.redWalking() then why = "player walking" return end
         end
         if BridgeHeal ~= nil and BridgeHeal.active then why = "healing" return end
-        if BridgeWash ~= nil and BridgeWash.state ~= "idle" then why = "washing" return end
+        if BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy() then why = "washing" return end
         if Bridge.pose ~= nil then why = "pose" return end
         if Bridge.mourning ~= nil then why = "mourning" return end
 
@@ -1063,7 +1085,7 @@ function BridgeWeapon.animStep(body)
     local cut = false
     pcall(function()
         local asn = tostring(body:getActionStateName())
-        cut = (BridgeHeal ~= nil and BridgeHeal.active) or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+        cut = (BridgeHeal ~= nil and BridgeHeal.active) or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             or Bridge.pose ~= nil or Bridge.mourning ~= nil
             or (asn ~= "idle" and asn ~= "bumped" and asn ~= "walktoward" and asn ~= "pathfind")
     end)
@@ -1186,7 +1208,7 @@ local function settle(body, want, instant)
             local handsBusy = false
             pcall(function()
                 handsBusy = Bridge.pose ~= nil or (BridgeHeal ~= nil and BridgeHeal.active)
-                    or (BridgeWash ~= nil and BridgeWash.state ~= "idle")
+                    or (BridgeWash ~= nil and BridgeWash.busy ~= nil and BridgeWash.busy())
             end)
             if handsBusy then
                 BridgeWeapon.freeSince = nil
@@ -1268,6 +1290,7 @@ end
 
 function BridgeWeapon.update(body)
 
+    if BridgeTask ~= nil and BridgeTask.active == true and (BridgeTask.kind == "shower" or BridgeTask.kind == "bath") then return end
     if BridgeGunfight ~= nil and BridgeGunfight.hasGun ~= nil and BridgeGunfight.hasGun() then return end
     if BridgeGunfight ~= nil and BridgeGunfight.magCareStage ~= nil then return end
     local fightNow = BridgeFight ~= nil and (BridgeFight.target ~= nil or BridgeFight.state == "swing")

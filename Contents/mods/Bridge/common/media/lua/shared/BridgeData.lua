@@ -19,7 +19,7 @@ BridgeData.LOCAL = "local"
 BridgeData.DEFAULT_NAME = "Rin"
 BridgeData.DEFAULT_MALE_NAME = "Ren"
 BridgeData.NAME_MAX = 20
-BridgeData.MODES = { follow = true, wait = true, rest = true }
+BridgeData.MODES = { follow = true, wait = true, rest = true, home = true }
 BridgeData.MARKER_RANGES = { 250, 500, 750, 1000 }
 
 
@@ -137,6 +137,12 @@ function BridgeData.friendlyNpc(z)
             if z:getVariableBoolean(vars[i]) then yes = true return end
         end
     end)
+    if yes then return true end
+    if BridgeQuestSurvivors ~= nil
+        and type(BridgeQuestSurvivors.peaceful) == "function"
+        and BridgeQuestSurvivors.peaceful(z) then
+        return true
+    end
     return yes
 end
 
@@ -702,6 +708,8 @@ BridgeData.LOOT_POOL_GROUP = {
     ReceiveGunPart = "ReceiveGun", ReceiveAmmoParts = "ReceiveAmmo",
     DressDirty = "ReceiveCloth", DressBroken = "ReceiveCloth", ReceiveUndies = "ReceiveCloth",
     ReceiveMap = "ReceiveRead",
+    ReceiveComic = "ReceiveRead", ReceiveMagazine = "ReceiveRead", ReceiveNewspaper = "ReceiveRead",
+    ReceiveSkillBook = "ReceiveRead", ReceiveHottieZ = "ReceiveRead", ReceiveFavoriteBook = "ReceiveRead",
     ReceiveSmokes = "ReceiveCigs",
     ReceiveHousehold = "ReceiveItem",
 }
@@ -886,7 +894,7 @@ function BridgeData.lootMaxWeight(rec)
 end
 
 
-BridgeData.MENU_ORDER_IDS = { "cancel", "talk", "heal", "equip", "wait", "actions", "fight", "guns", "torch", "jobs" }
+BridgeData.MENU_ORDER_IDS = { "cancel", "mind", "talk", "heal", "equip", "wait", "actions", "fight", "guns", "torch", "jobs", "home" }
 BridgeData.MENU_ORDER_SET = {}
 for _, id in ipairs(BridgeData.MENU_ORDER_IDS) do BridgeData.MENU_ORDER_SET[id] = true end
 
@@ -976,7 +984,7 @@ function BridgeData.menuOrder(rec)
 end
 
 
-BridgeData.WORK_ORDER_IDS = { "loot", "animals", "gardening", "doors", "cleanUp", "clearPlants", "chopTree", "moveCorpses" }
+BridgeData.WORK_ORDER_IDS = { "loot", "animals", "gardening", "doors", "lights", "cleanUp", "clearPlants", "chopTree", "moveCorpses" }
 BridgeData.WORK_ORDER_SET = {}
 for _, id in ipairs(BridgeData.WORK_ORDER_IDS) do BridgeData.WORK_ORDER_SET[id] = true end
 
@@ -1043,6 +1051,113 @@ function BridgeData.workOrder(rec)
 end
 
 
+BridgeData.CHORE_IDS = {
+    "tend", "harvest", "animals", "troughs", "clean", "yard", "chop", "deposit",
+    "closeWindows", "closeCurtains", "lightsOn", "lightsOff", "corpses",
+    "wash", "shower", "bath", "exercise", "sit", "read", "brush", "smoke", "roam",
+}
+BridgeData.CHORE_SET = {}
+for _, id in ipairs(BridgeData.CHORE_IDS) do BridgeData.CHORE_SET[id] = true end
+
+BridgeData.CHORE_DEFAULT_ON = {
+    clean = true, wash = true, shower = true, bath = true, exercise = true,
+    sit = true, roam = true, deposit = true, closeWindows = true,
+    corpses = true, read = true, brush = true,
+}
+
+BridgeData.CHORE_LABELS = {
+    tend = "ChoreTend", harvest = "ChoreHarvest", animals = "ChoreAnimals",
+    troughs = "ChoreTroughs", clean = "ChoreClean", yard = "ChoreYard",
+    chop = "ChoreChop", deposit = "ChoreDeposit", wash = "ChoreWash", shower = "ChoreShower",
+    bath = "ChoreBath",
+    exercise = "ChoreExercise", sit = "ChoreSit", roam = "ChoreRoam",
+    closeWindows = "ChoreCloseWindows",
+    closeCurtains = "ChoreCloseCurtains",
+    lightsOn = "ChoreLightsOn", lightsOff = "ChoreLightsOff",
+    corpses = "ChoreCorpses", read = "ChoreRead", brush = "ChoreBrush", smoke = "ChoreSmoke",
+}
+
+
+function BridgeData.cleanChores(value)
+    if type(value) ~= "table" then return nil end
+    local out = {}
+    for k, v in pairs(value) do
+        if BridgeData.CHORE_SET[k] and (v == true or v == false) then out[k] = v end
+    end
+    return out
+end
+
+
+function BridgeData.choresOf(rec)
+    if type(rec) ~= "table" then return {} end
+    if type(rec.chores) ~= "table" then rec.chores = {} end
+    return rec.chores
+end
+
+
+function BridgeData.choreOn(rec, id)
+    if id == nil or not BridgeData.CHORE_SET[id] then return false end
+    if type(rec) == "table" and type(rec.chores) == "table" then
+        local v = rec.chores[id]
+        if v == true or v == false then return v end
+    end
+    return BridgeData.CHORE_DEFAULT_ON[id] == true
+end
+
+
+BridgeData.LIGHT_DEFAULT = { lightsOn = { from = 19, to = 7 }, lightsOff = { from = 7, to = 19 } }
+
+
+local function cleanHour(v)
+    local n = tonumber(v)
+    if n == nil or n ~= n then return nil end
+    n = math.floor(n)
+    if n < 0 then n = 0 end
+    if n > 23 then n = 23 end
+    return n
+end
+
+
+function BridgeData.cleanLightHours(value)
+    if type(value) ~= "table" then return nil end
+    local out = {}
+    for _, id in ipairs({ "lightsOn", "lightsOff" }) do
+        local sub = value[id]
+        if type(sub) == "table" then
+            local from = cleanHour(sub.from)
+            local to = cleanHour(sub.to)
+            if from ~= nil and to ~= nil then out[id] = { from = from, to = to } end
+        end
+    end
+    if out.lightsOn == nil and out.lightsOff == nil then return nil end
+    return out
+end
+
+
+function BridgeData.lightHoursOf(rec)
+    local out = {}
+    for _, id in ipairs({ "lightsOn", "lightsOff" }) do
+        local def = BridgeData.LIGHT_DEFAULT[id]
+        out[id] = { from = def.from, to = def.to }
+    end
+    local clean = nil
+    if type(rec) == "table" then clean = BridgeData.cleanLightHours(rec.lightHours) end
+    if clean ~= nil then
+        for id, sub in pairs(clean) do out[id] = { from = sub.from, to = sub.to } end
+    end
+    return out
+end
+
+
+function BridgeData.lightWindowOf(rec, id)
+    if id ~= "lightsOn" and id ~= "lightsOff" then return nil, nil end
+    local hours = BridgeData.lightHoursOf(rec)
+    local sub = hours[id]
+    if sub == nil then return nil, nil end
+    return sub.from, sub.to
+end
+
+
 BridgeData.HUTCH_FERT_CAP_DEFAULT = 5
 BridgeData.HUTCH_FERT_CAP_MAX = 5
 
@@ -1091,9 +1206,26 @@ end
 
 
 BridgeData.HOME_MIN = 4
-BridgeData.HOME_MAX = 40
+BridgeData.HOME_MAX = 50
+BridgeData.HOME_MIN_FLOOR = 2
+BridgeData.HOME_MAX_CEILING = 100
 BridgeData.HOME_MAX_FLOORS = 6
 BridgeData.HOME_BLD_MAX = 64
+BridgeData.CORPSE_MAX = 40
+
+
+function BridgeData.homeLimits()
+    local minSide = BridgeData.sandboxNumber("HomeMinSize", BridgeData.HOME_MIN,
+        BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING)
+    local maxSide = BridgeData.sandboxNumber("HomeMaxSize", BridgeData.HOME_MAX,
+        BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING)
+    minSide = math.floor(minSide)
+    maxSide = math.floor(maxSide)
+    if minSide < BridgeData.HOME_MIN_FLOOR then minSide = BridgeData.HOME_MIN_FLOOR end
+    if maxSide > BridgeData.HOME_MAX_CEILING then maxSide = BridgeData.HOME_MAX_CEILING end
+    if maxSide < minSide then maxSide = minSide end
+    return minSide, maxSide
+end
 
 
 function BridgeData.cleanHome(t)
@@ -1104,8 +1236,9 @@ function BridgeData.cleanHome(t)
         if v == nil or v ~= v then return nil end
         out[k] = math.floor(v)
     end
-    if out.w < BridgeData.HOME_MIN or out.w > BridgeData.HOME_MAX then return nil end
-    if out.h < BridgeData.HOME_MIN or out.h > BridgeData.HOME_MAX then return nil end
+    local minSide, maxSide = BridgeData.HOME_MIN_FLOOR, BridgeData.HOME_MAX_CEILING
+    if out.w < minSide or out.w > maxSide then return nil end
+    if out.h < minSide or out.h > maxSide then return nil end
     local hasLow = t.z1 ~= nil
     local hasHigh = t.z2 ~= nil
     if hasLow ~= hasHigh then return nil end
@@ -1178,6 +1311,55 @@ end
 function BridgeData.homeOf(rec)
     if type(rec) ~= "table" then return nil end
     return rec.home
+end
+
+
+function BridgeData.cleanCorpseSpot(t)
+    if type(t) ~= "table" then return nil end
+    local out = {}
+    for _, k in ipairs({ "x", "y", "z" }) do
+        local v = tonumber(t[k])
+        if v == nil or v ~= v then return nil end
+        out[k] = math.floor(v)
+    end
+    local w = tonumber(t.w)
+    local h = tonumber(t.h)
+    out.w = (w ~= nil and w == w) and math.floor(w) or 1
+    out.h = (h ~= nil and h == h) and math.floor(h) or 1
+    if out.w < 1 then out.w = 1 end
+    if out.h < 1 then out.h = 1 end
+    if out.w > BridgeData.CORPSE_MAX then out.w = BridgeData.CORPSE_MAX end
+    if out.h > BridgeData.CORPSE_MAX then out.h = BridgeData.CORPSE_MAX end
+    return out
+end
+
+
+function BridgeData.cleanBed(t)
+    if type(t) ~= "table" then return nil end
+    local out = {}
+    for _, k in ipairs({ "x", "y", "z" }) do
+        local v = tonumber(t[k])
+        if v == nil or v ~= v then return nil end
+        out[k] = math.floor(v)
+    end
+    return out
+end
+
+
+function BridgeData.corpseHas(spot, x, y, z, margin)
+    if type(spot) ~= "table" or x == nil or y == nil or z == nil then return false end
+    if math.floor(z) ~= spot.z then return false end
+    margin = tonumber(margin) or 0
+    local w = tonumber(spot.w) or 1
+    local h = tonumber(spot.h) or 1
+    return x >= (spot.x - margin) and x <= (spot.x + w - 1 + margin)
+        and y >= (spot.y - margin) and y <= (spot.y + h - 1 + margin)
+end
+
+
+function BridgeData.corpseSpotOf(rec)
+    if type(rec) ~= "table" then return nil end
+    return rec.corpseSpot
 end
 
 
@@ -1313,6 +1495,7 @@ BridgeData.GENDERED_KEYS = {
     OptHomeResources = true, OptHomeResourcesTip = true,
     OptTorchTip = true,
     OptEquipScale = true, OptEquipScaleTip = true,
+    SetBed = true, ClearBed = true, HerBed = true,
 }
 
 function BridgeData.text(key, a, b)
@@ -2113,6 +2296,92 @@ function BridgeData.cleanSkills(t)
 end
 
 
+function BridgeData.cleanBookXp(t)
+    if type(t) ~= "table" then return nil end
+    local out = {}
+    for i = 1, #BridgeData.SKILL_KEYS do
+        local k = BridgeData.SKILL_KEYS[i]
+        local rec = t[k]
+        if type(rec) == "table" then
+            local m = tonumber(rec.m)
+            local max = tonumber(rec.max)
+            if m ~= nil and m == m and m >= 1 and m <= 100
+                    and max ~= nil and max == max and max >= 0 and max <= 10 then
+                out[k] = { m = m, max = max }
+            end
+        end
+    end
+    return out
+end
+
+
+function BridgeData.bookXpOf(rec)
+    if rec == nil then return nil end
+    if type(rec.bookXp) ~= "table" then rec.bookXp = {} end
+    return rec.bookXp
+end
+
+
+BridgeData.READ_CATEGORIES = { "fiction", "romance", "horror", "scifi", "crime",
+    "religious", "occult", "comic", "magazine", "newspaper", "hottiez", "skill",
+    "adventure", "classic", "fantasy", "thriller", "western", "sad",
+    "art", "history", "military", "science", "nature", "medical", "cooking", "craft",
+    "general", "biography", "business", "cinema", "computer", "diet", "fashion", "golf",
+    "legal", "music", "philosophy", "politics", "quackery", "relationship", "self_help",
+    "sports", "travel" }
+BridgeData.READ_CATEGORY_SET = {}
+for i = 1, #BridgeData.READ_CATEGORIES do
+    BridgeData.READ_CATEGORY_SET[BridgeData.READ_CATEGORIES[i]] = true
+end
+BridgeData.BOOKS_READ_MAX = 400
+
+
+function BridgeData.cleanBooksRead(t)
+    if type(t) ~= "table" then return nil end
+    local out, n = {}, 0
+    for k, v in pairs(t) do
+        if type(k) == "string" and #k > 0 and #k <= 96 and type(v) == "table" then
+            local p = tonumber(v.p)
+            local at = tonumber(v.at)
+            if p ~= nil and p == p and p >= 0 and p <= 100000 then
+                out[k] = { p = math.floor(p), at = (at ~= nil and at == at and at >= 0) and at or 0,
+                    done = v.done == true }
+                n = n + 1
+            end
+        end
+        if n >= BridgeData.BOOKS_READ_MAX then break end
+    end
+    return out
+end
+
+
+function BridgeData.booksReadOf(rec)
+    if rec == nil then return nil end
+    if type(rec.booksRead) ~= "table" then rec.booksRead = {} end
+    return rec.booksRead
+end
+
+
+function BridgeData.cleanFavBook(value)
+    if type(value) ~= "string" then return nil end
+    if BridgeData.READ_CATEGORY_SET[value] == true then return value end
+    return nil
+end
+
+
+function BridgeData.defaultFavBook(gender)
+    if gender == "male" then return "general" end
+    return "romance"
+end
+
+
+function BridgeData.favBookOf(rec)
+    local v = BridgeData.cleanFavBook(rec ~= nil and rec.favBook or nil)
+    if v ~= nil then return v end
+    return BridgeData.defaultFavBook(BridgeData.genderOf(rec))
+end
+
+
 function BridgeData.skillsOf(rec)
     if rec == nil then return nil end
     if type(rec.skills) ~= "table" then rec.skills = {} end
@@ -2205,7 +2474,7 @@ function BridgeData.selftest()
         check("fert cap x", BridgeData.cleanHutchFertCap("x"), nil)
         check("fert cap default", BridgeData.hutchFertCap({}), 5)
         check("fert cap stored", BridgeData.hutchFertCap({ hutchFertCap = 2 }), 2)
-        check("work order default", #BridgeData.workOrder(nil), 8)
+        check("work order default", #BridgeData.workOrder(nil), 9)
         check("work order clean", #BridgeData.cleanWorkOrder({ "doors", "bogus", "loot" }), 2)
         check("work hidden clean", #BridgeData.cleanWorkHidden({ "doors", "bogus" }), 1)
         local function eggEntries(fertCount, normCount)

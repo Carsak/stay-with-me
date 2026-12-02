@@ -1447,10 +1447,24 @@ function BridgeWindow.skillsHeight(width)
 end
 
 function BridgeWindow.skillsPageHeight(width)
-    if BridgeHomeTab ~= nil and type(BridgeHomeTab.heightFor) == "function" then
-        return BridgeHomeTab.heightFor(width)
+    local fontS = getTextManager():getFontHeight(FONT_BODY)
+    local btnH = fontS + 6
+    local _, hintH = BridgeWindow.hintLines(width, "SkillsHint", name())
+    local listH = math.min(BridgeWindow.skillsListHeight(), 260)
+    local opts = 2 * (btnH + PAD)
+    return PAD + btnH + PAD + hintH + listH + PAD + opts + PAD
+end
+
+function BridgeWindow.skillsListHeight()
+    local rowH = skillRowH()
+    local headerH = FONT_M + 2 + PAD
+    local n = 0
+    local groups = BridgeWindow.SKILLS or {}
+    for _, group in ipairs(groups) do
+        n = n + headerH
+        for _ = 1, #group.rows do n = n + rowH end
     end
-    return BridgeWindow.HEIGHT
+    return n + 4
 end
 
 function BridgeWindow.skillsWidth()
@@ -1536,6 +1550,10 @@ function BridgeSkillList:doDrawItem(y, item, alt)
         local ty = y + (item.height - FONT_S) / 2
         self:drawText(item.label, PAD, ty, 1, 1, 1, 1, FONT_BODY)
         self:drawBar(self.barX, y + (item.height - self.unit) / 2, item.level or 0, item.prog or 0)
+        if item.bookMult ~= nil and item.bookMult > 1 then
+            local bx = self.barX + self.barW + PAD
+            self:drawText("x" .. string.format("%.1f", item.bookMult), bx, ty, 1, 0.89, 0.38, 1, FONT_BODY)
+        end
         return y + item.height
     end
     return y + item.height
@@ -1599,6 +1617,12 @@ function BridgeWindowSkills:rebuildList()
             item.height = rowH
             item.level = skillLevel(row.perk)
             item.prog = skillProgress(row.perk)
+            local bm = nil
+            if BridgeSkills ~= nil and type(BridgeSkills.bookMult) == "function" then
+                pcall(function() bm = BridgeSkills.bookMult(row.perk) end)
+            end
+            item.bookMult = bm ~= nil and tonumber(bm.m) or nil
+            item.bookMax = bm ~= nil and tonumber(bm.max) or nil
             item.index = #list.items
             self.rowItems[row.perk] = item
         end
@@ -1619,6 +1643,12 @@ function BridgeWindowSkills:refreshValues()
     for perk, item in pairs(self.rowItems or {}) do
         item.level = skillLevel(perk)
         item.prog = skillProgress(perk)
+        local bm = nil
+        if BridgeSkills ~= nil and type(BridgeSkills.bookMult) == "function" then
+            pcall(function() bm = BridgeSkills.bookMult(perk) end)
+        end
+        item.bookMult = bm ~= nil and tonumber(bm.m) or nil
+        item.bookMax = bm ~= nil and tonumber(bm.max) or nil
     end
     self.skillSrc = store
     self.skillAt = now + SKILL_TICKS
@@ -1710,6 +1740,14 @@ function BridgeWindowSkills:showTooltip(perk, lvl)
     else
         msg = msg .. " <LINE> " .. gameText("IGUI_XP_Locked", "Locked")
     end
+    local bm = nil
+    if BridgeSkills ~= nil and type(BridgeSkills.bookMult) == "function" then
+        pcall(function() bm = BridgeSkills.bookMult(perk) end)
+    end
+    if bm ~= nil and tonumber(bm.m) ~= nil and tonumber(bm.m) > 1 then
+        msg = msg .. " <LINE> " .. getText("IGUI_NotAlone_SkillsBookBoost",
+            string.format("%.1f", tonumber(bm.m)), tostring(bm.max or 10))
+    end
     local desc = gameText("IGUI_perks_" .. label .. "_Description", "")
     if desc ~= "" then msg = msg .. " <LINE><LINE> " .. desc end
     if self.tooltip == nil then
@@ -1792,9 +1830,9 @@ function BridgeWindowMain:buildPages()
         self.skills = page("skills", function(x, y, w, h) return BridgeWindowSkills:new(x, y, w, h) end)
         self.panel:addView(tr("WindowSkills"), self.skills)
     end
-    if BridgeHome ~= nil and BridgeHomeTab ~= nil then
-        self.home = page("home", function(x, y, w, h) return BridgeHomeTab:new(x, y, w, h) end)
-        self.panel:addView(tr("WindowHome"), self.home)
+    if BridgeHomeChoresTab ~= nil then
+        self.homechores = page("homechores", function(x, y, w, h) return BridgeHomeChoresTab:new(x, y, w, h) end)
+        self.panel:addView(tr("WindowHomeChores"), self.homechores)
     end
     self.loot = page("loot", function(x, y, w, h) return BridgeLootSettings:new(x, y, w, h) end)
     self.panel:addView(tr("WindowLootStorage"), self.loot)
@@ -1828,7 +1866,7 @@ function BridgeWindowMain:applyScaleRevision()
     end
     if self.panel ~= nil then self:removeChild(self.panel) end
     self.panel = nil
-    self.info, self.skills, self.home, self.loot, self.order, self.settings, self.report =
+    self.info, self.skills, self.homechores, self.loot, self.order, self.settings, self.report =
         nil, nil, nil, nil, nil, nil, nil
     self.contentBrand = nil
     self.baseWidth = BridgeWindow.neededSize()
@@ -1856,7 +1894,7 @@ function BridgeWindowMain:kindOf(view)
     if view == self.info then return "info" end
     if view == self.settings then return "settings" end
     if view == self.skills then return "skills" end
-    if view == self.home then return "home" end
+    if view == self.homechores then return "homechores" end
     if view == self.order then return "order" end
     if view == self.loot then return "loot" end
     if view == self.report then return "report" end
@@ -1880,6 +1918,8 @@ function BridgeWindowMain:fitHeight()
     local value = ""
     if kind == "loot" then
         value = tostring(BridgeWindow.lootMode or "loot")
+    elseif kind == "homechores" then
+        value = tostring(BridgeWindow.homeMode or "home")
     elseif kind == "order" then
         value = tostring(BridgeWindow.orderMode or "menu")
     elseif kind == "info" then
@@ -1983,7 +2023,7 @@ function BridgeWindow.contentHeight(kind, width)
     if kind == "info" then h = BridgeWindow.infoHeight()
     elseif kind == "settings" then h = BridgeWindow.settingsHeight(width)
     elseif kind == "skills" then h = BridgeWindow.skillsPageHeight(width)
-    elseif kind == "home" and BridgeHomeTab ~= nil then h = BridgeHomeTab.heightFor(width)
+    elseif kind == "homechores" and BridgeHomeChoresTab ~= nil then h = BridgeHomeChoresTab.heightFor(width)
     elseif kind == "order" and BridgeOrder ~= nil and BridgeOrder.heightFor ~= nil then h = BridgeOrder.heightFor(width)
     elseif kind == "loot" and BridgeLootSettings ~= nil then h = BridgeLootSettings.heightFor(width)
     elseif kind == "report" and BridgeReportTab ~= nil then h = BridgeReportTab.heightFor(width)
@@ -2047,14 +2087,38 @@ function BridgeWindow.neededSize()
         w = math.max(w, labelX + labelW + PAD)
     end
     if BridgeHomeTab ~= nil then
-        w = math.max(w, PAD * 2 + textW(FONT_BODY, tr("WindowHome")))
+        w = math.max(w, PAD * 2 + textW(FONT_BODY, tr("WindowHomeChores")))
+        w = math.max(w, PAD * 4 + textW(FONT_BODY, tr("WindowHome")) + textW(FONT_BODY, tr("WindowChores")))
         w = math.max(w, PAD * 2 + BTN_H + gap + textW(FONT_BODY, tr("OptHomeResources")) + PAD)
+        w = math.max(w, PAD * 2 + BTN_H + gap + textW(FONT_BODY, tr("OptHomeAmmo")) + PAD)
         w = math.max(w, PAD * 2 + BTN_H + gap + textW(FONT_BODY, tr("OptHomeAllFloors")) + PAD)
         w = math.max(w, PAD * 2 + textW(FONT_BODY, tr("MarkAllHome")))
         w = math.max(w, PAD * 2 + textW(FONT_BODY, tr("ClearMarks")))
+        w = math.max(w, PAD * 3 + textW(FONT_BODY, tr("MarkAllHome")) + textW(FONT_BODY, tr("ClearMarks")))
+        w = math.max(w, PAD * 3 + textW(FONT_BODY, tr("OptHomeResources")) + textW(FONT_BODY, tr("OptHomeAmmo")) + BTN_H * 2)
         local marks = 0
         if BridgeDeposit ~= nil and type(BridgeDeposit.markedCount) == "function" then marks = BridgeDeposit.markedCount() end
         w = math.max(w, PAD * 2 + textW(FONT_BODY, tr("MarkedCount", marks)))
+    end
+    if BridgeChoresTab ~= nil then
+        local readyText = tr("ChoreReady", 99)
+        local runW = BridgeChoresTab.RUN_W or 38
+        for _, id in ipairs(BridgeData.CHORE_IDS or {}) do
+            local label = id
+            if type(BridgeChoresTab.labelFor) == "function" then label = BridgeChoresTab.labelFor(id) end
+            w = math.max(w, PAD * 2 + BTN_H + gap + textW(FONT_BODY, label) + PAD
+                + textW(FONT_BODY, readyText) + runW + PAD * 2)
+        end
+        local bw = 0
+        for _, key in ipairs({ "ChoreDebugRescan", "ChoreDebugCancel" }) do
+            bw = math.max(bw, textW(FONT_BODY, tr(key)) + PAD * 2)
+        end
+        w = math.max(w, PAD * 3 + bw * 2)
+        for _, key in ipairs({ "ChoreLightsOn", "ChoreLightsOff" }) do
+            local labelW = math.max(60, textW(FONT_BODY, tr(key)))
+            local comboW = math.max(40, textW(FONT_BODY, "00:00") + PAD * 2)
+            w = math.max(w, PAD + labelW + PAD + comboW + PAD + comboW + PAD)
+        end
     end
     return math.max(BridgeWindow.WIDTH, math.ceil(w))
 end

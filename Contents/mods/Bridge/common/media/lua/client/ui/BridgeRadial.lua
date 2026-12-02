@@ -21,13 +21,25 @@ local ICONS = {
     workLoot = "media/textures/RadialMenu/WorkLootSubmenu.png",
     animals = "media/textures/RadialMenu/WorkAnimalsSubmenu.png",
     gardening = "media/textures/RadialMenu/WorkGardeningSubmenu.png",
-    plantSeeds = "media/textures/RadialMenu/WorkTendPlants.png",
+    plantSeeds = "media/textures/RadialMenu/WorkPlantSeeds.png",
     tendCrops = "media/textures/RadialMenu/WorkTendPlants.png",
     harvestCrops = "media/textures/RadialMenu/WorkHarvestCrops.png",
     digFurrows = "media/textures/RadialMenu/WorkDigFurrows.png",
     tendAnimals = "media/textures/RadialMenu/WorkTendAnimals.png",
     fillTroughs = "media/textures/RadialMenu/WorkManageTroughs.png",
     doors = "media/textures/RadialMenu/WorkDoorSubmenu.png",
+    openings = "media/textures/RadialMenu/WorkOpeningsMenu.png",
+    windowsMenu = "media/textures/RadialMenu/WorkWindowsMenu.png",
+    curtainsMenu = "media/textures/RadialMenu/WorkCurtainsMenu.png",
+    lightsMenu = "media/textures/RadialMenu/WorkLightsSubmenu.png",
+    openDoors = "media/textures/RadialMenu/WorkOpenDoors.png",
+    closeDoors = "media/textures/RadialMenu/WorkCloseDoors.png",
+    openWindows = "media/textures/RadialMenu/WorkOpenWindows.png",
+    closeWindows = "media/textures/RadialMenu/WorkCloseWindows.png",
+    openCurtains = "media/textures/RadialMenu/WorkOpenCurtains.png",
+    closeCurtains = "media/textures/RadialMenu/WorkCloseCurtains.png",
+    lightsOn = "media/textures/RadialMenu/WorkLightsOn.png",
+    lightsOff = "media/textures/RadialMenu/WorkLightsOff.png",
     depositHome = "media/textures/RadialMenu/WorkDepositAllLoot.png",
     depositArea = "media/textures/RadialMenu/WorkDepositLootInArea.png",
     self = "media/textures/RadialMenu/SelfMenu.png",
@@ -86,6 +98,8 @@ local ICONS = {
     reserveConserve = "media/textures/RadialMenu/GunUseConserve.png",
     reserveEmergency = "media/textures/RadialMenu/GunUseEmergency.png",
 }
+
+BridgeRadial.ICONS = ICONS
 
 local TALK_ICONS = {
     Chat = "chat",
@@ -225,7 +239,7 @@ local function addSlices(menu, list, append)
     end
     for i = 1, #list do
         local entry = list[i]
-        local run = entry.run
+        local run = entry.run or function() end
         menu.bridgeTips[offset + i] = entry.tip
         menu:addSlice(entry.label, texture(entry.icon), function() guarded(run) end)
     end
@@ -245,10 +259,16 @@ local function socialEntries(builder, icons)
     pcall(function() opts = BridgeSocial[builder]() end)
     if opts == nil then return out end
     for _, option in ipairs(opts) do
-        if option.blocked == nil then
+        local iconKey = nil
+        if option.id ~= nil then iconKey = icons[option.id] end
+        local tip = nil
+        pcall(function() tip = BridgeSocial.optionTip(option, tr) end)
+        local run = nil
+        if option.help ~= true and option.id ~= nil then
             local id = option.id
-            out[#out + 1] = make(tr(option.label), ICONS[icons[id] or "hug"], function() BridgeSocial.talk(id) end)
+            run = function() BridgeSocial.talk(id) end
         end
+        out[#out + 1] = make(tr(option.label), ICONS[iconKey or "hug"], run, tip)
     end
     return out
 end
@@ -359,7 +379,7 @@ local CONTAINER_WORK = {
     loot = { label = "WindowLoot", icon = ICONS.workLoot },
     animals = { label = "Animals", icon = ICONS.animals },
     gardening = { label = "Gardening", icon = ICONS.gardening },
-    doors = { label = "Doors", icon = ICONS.doors },
+    doors = { label = "Openings", icon = ICONS.openings },
 }
 
 local function lootEntries(playerNum)
@@ -490,12 +510,56 @@ local function workEntries(playerNum)
     return out
 end
 
-local function doorEntries()
+local function doorGroupEntries(group)
     local out = {}
-    if BridgeTask == nil or BridgeTask.DOORS_ENABLED ~= 1 then return out end
+    if BridgeTask == nil then return out end
+    if group == "doors" then
+        if BridgeTask.DOORS_ENABLED == 1 then
+            out[#out + 1] = make(tr("JobOpenDoors"), ICONS.openDoors, BridgeMenu.onJobOpenDoors)
+            out[#out + 1] = make(tr("JobCloseDoors"), ICONS.closeDoors, BridgeMenu.onJobCloseDoors)
+        end
+    elseif group == "windows" then
+        if BridgeTask.WINDOWS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
+            out[#out + 1] = make(tr("JobOpenWindows"), ICONS.openWindows, BridgeMenu.onJobOpenWindows)
+            out[#out + 1] = make(tr("JobCloseWindows"), ICONS.closeWindows, BridgeMenu.onJobCloseWindows)
+        end
+    elseif group == "curtains" then
+        if BridgeTask.CURTAINS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
+            out[#out + 1] = make(tr("JobOpenCurtains"), ICONS.openCurtains, BridgeMenu.onJobOpenCurtains)
+            out[#out + 1] = make(tr("JobCloseCurtains"), ICONS.closeCurtains, BridgeMenu.onJobCloseCurtains)
+        end
+    elseif group == "lights" then
+        if BridgeTask.LIGHTS_ENABLED == 1 and not (BridgeCar ~= nil and BridgeCar.isInside()) then
+            out[#out + 1] = make(tr("JobLightsOn"), ICONS.lightsOn, BridgeMenu.onJobLightsOn)
+            out[#out + 1] = make(tr("JobLightsOff"), ICONS.lightsOff, BridgeMenu.onJobLightsOff)
+        end
+    end
+    return out
+end
+
+local function lightEntries(playerNum)
+    local out = {}
+    if BridgeTask == nil then return out end
     if BridgeTask.active then return out end
-    out[#out + 1] = make(tr("JobOpenDoors"), ICONS.doors, BridgeMenu.onJobOpenDoors)
-    out[#out + 1] = make(tr("JobCloseDoors"), ICONS.doors, BridgeMenu.onJobCloseDoors)
+    return doorGroupEntries("lights")
+end
+
+local function doorEntries(playerNum)
+    local out = {}
+    if BridgeTask == nil then return out end
+    if BridgeTask.active then return out end
+    local groups = {
+        { ring = "doorsDoors", group = "doors", label = "Doors", icon = ICONS.doors },
+        { ring = "doorsWindows", group = "windows", label = "Windows", icon = ICONS.windowsMenu },
+        { ring = "doorsCurtains", group = "curtains", label = "Curtains", icon = ICONS.curtainsMenu },
+        { ring = "lights", group = "lights", label = "Lights", icon = ICONS.lightsMenu },
+    }
+    for i = 1, #groups do
+        local g = groups[i]
+        if #doorGroupEntries(g.group) > 0 then
+            out[#out + 1] = make(tr(g.label), g.icon, function() BridgeRadial.showRing(g.ring, playerNum) end)
+        end
+    end
     return out
 end
 
@@ -517,6 +581,11 @@ local function selfEntries(playerNum)
     local out = {}
     local st = Bridge.store
     if st == nil then return out end
+    local hasHome = false
+    pcall(function() hasHome = BridgeHome ~= nil and BridgeHome.get() ~= nil end)
+    if hasHome and BridgeData.modeOf(st) ~= "home" then
+        out[#out + 1] = make(tr("HomeMode"), ICONS.wait, BridgeMenu.onHome, tr("HomeModeTip"))
+    end
     if BridgeData.modeOf(st) ~= "rest" then
         out[#out + 1] = make(tr("Rest"), ICONS.rest, BridgeMenu.onRest)
     end
@@ -532,10 +601,22 @@ local function selfEntries(playerNum)
             out[#out + 1] = make(tr("ShowerTake"), ICONS.shower, function() BridgeShower.startAtNearest() end)
         end
     end
+    if BridgeBath ~= nil and type(BridgeBath.findNearest) == "function" then
+        local tabas, faucet, tub, sq, facing = false, nil, nil, nil, nil
+        pcall(function() tabas = BridgeBath.active() == true end)
+        if tabas and (BridgeTask == nil or BridgeTask.active ~= true) then
+            pcall(function() faucet, tub, sq, facing = BridgeBath.findNearest() end)
+        end
+        if faucet ~= nil then
+            out[#out + 1] = make(tr("BathTake"), ICONS.shower, function() BridgeBath.startBath(faucet, tub, nil, sq, facing) end)
+        end
+    end
     if BridgeShower ~= nil and type(BridgeShower.hasPreShower) == "function" then
         local ready = false
         pcall(function() ready = BridgeShower.hasPreShower() == true end)
-        if ready then
+        local bathing = BridgeTask ~= nil and BridgeTask.active == true
+            and (BridgeTask.kind == "bath" or BridgeTask.kind == "shower")
+        if ready and not bathing then
             out[#out + 1] = make(tr("GetDressed"), ICONS.dress, BridgeMenu.onGetDressed)
         end
     end
@@ -617,7 +698,11 @@ function BridgeRadial.ringEntries(ring, playerNum)
     if ring == "animals" then return animalEntries(playerNum) end
     if ring == "gardening" then return gardenEntries(playerNum) end
     if ring == "seeds" then return seedEntries(playerNum) end
-    if ring == "doors" then return doorEntries() end
+    if ring == "lights" then return lightEntries(playerNum) end
+    if ring == "doors" then return doorEntries(playerNum) end
+    if ring == "doorsDoors" then return doorGroupEntries("doors") end
+    if ring == "doorsWindows" then return doorGroupEntries("windows") end
+    if ring == "doorsCurtains" then return doorGroupEntries("curtains") end
     if ring == "self" then return selfEntries(playerNum) end
     if ring == "gear" then return gearEntries(playerNum) end
     if ring == "guns" then return gunEntries() end
@@ -657,10 +742,19 @@ function BridgeRadial.topEntries(playerNum)
     local out = {}
     local st = Bridge.store
     if Bridge == nil or st == nil then return out end
+    if BridgeMeet ~= nil and type(BridgeMeet.unjoined) == "function" and BridgeMeet.unjoined() then
+        out[1] = make(tr("MeetNotYet"), ICONS.call, function()
+            local red = BridgeData.owner()
+            if red ~= nil then pcall(function() HaloTextHelper.addBadText(red, tr("MeetNotYet")) end) end
+        end)
+        return out
+    end
     if not BridgeMenu.isPresent() or not BridgeMenu.inTalkRange() then
         out[1] = make(tr("Call", companionName()), ICONS.call, BridgeMenu.onCall)
         return out
     end
+    local affTip = nil
+    pcall(function() affTip = BridgeSocial.affectionHint() end)
     local order = BridgeRadial.order(st)
     local gearDone = false
     local affectionShown = false
@@ -685,13 +779,15 @@ function BridgeRadial.topEntries(playerNum)
             end
             if #BridgeRadial.ringEntries("affection", playerNum) > 0 then
                 affectionShown = true
-                out[#out + 1] = make(tr("Affection"), ICONS.interactionSubMenu, function() BridgeRadial.showRing("affection", playerNum) end)
+                out[#out + 1] = make(tr("Affection"), ICONS.interactionSubMenu, function() BridgeRadial.showRing("affection", playerNum) end, affTip)
             end
         elseif shown and id == "heal" then
             local alive = Bridge.alive() == true
             local drivable = Bridge.drivable() == true
             local healing = BridgeHeal ~= nil and BridgeHeal.active == true
-            if alive and drivable and not healing then
+            local hurt = true
+            pcall(function() hurt = BridgeHeal.treatable(BridgeData.owner()) ~= false end)
+            if alive and drivable and not healing and hurt then
                 out[#out + 1] = make(tr("HealMe"), ICONS.heal, BridgeMenu.onHeal)
             end
         elseif shown and id == "fight" then
@@ -726,7 +822,7 @@ function BridgeRadial.topEntries(playerNum)
         out[1] = make(tr("Call", companionName()), ICONS.call, BridgeMenu.onCall)
     end
     if not affectionShown and #BridgeRadial.ringEntries("affection", playerNum) > 0 then
-        out[#out + 1] = make(tr("Affection"), ICONS.interactionSubMenu, function() BridgeRadial.showRing("affection", playerNum) end)
+        out[#out + 1] = make(tr("Affection"), ICONS.interactionSubMenu, function() BridgeRadial.showRing("affection", playerNum) end, affTip)
     end
     return out
 end
@@ -751,6 +847,16 @@ local CONTROLLER_SELECT_BUTTONS = {
     { id = "a",       joypads = { "AButton" },            labelKey = "IGUI_StayWithMe_SelectButtonA",      fallback = "A" },
     { id = "x",       joypads = { "XButton" },            labelKey = "IGUI_StayWithMe_SelectButtonX",      fallback = "X" },
     { id = "y",       joypads = { "YButton" },            labelKey = "IGUI_StayWithMe_SelectButtonY",      fallback = "Y" },
+    { id = "b",       joypads = { "BButton" },            labelKey = "IGUI_StayWithMe_SelectButtonB",      fallback = "B" },
+    { id = "dpadLeft", joypads = { "DPadLeft" },          labelKey = "IGUI_StayWithMe_SelectButtonDPadLeft", fallback = "D-Pad Left" },
+    { id = "dpadRight", joypads = { "DPadRight" },        labelKey = "IGUI_StayWithMe_SelectButtonDPadRight", fallback = "D-Pad Right" },
+    { id = "dpadUp",  joypads = { "DPadUp" },             labelKey = "IGUI_StayWithMe_SelectButtonDPadUp",  fallback = "D-Pad Up" },
+    { id = "dpadDown", joypads = { "DPadDown" },          labelKey = "IGUI_StayWithMe_SelectButtonDPadDown", fallback = "D-Pad Down" },
+    { id = "lstick",  joypads = { "LStickButton" },       labelKey = "IGUI_StayWithMe_SelectButtonL3",      fallback = "L3" },
+    { id = "rstick",  joypads = { "RStickButton" },       labelKey = "IGUI_StayWithMe_SelectButtonR3",      fallback = "R3" },
+    { id = "start",   joypads = { "Start" },              labelKey = "IGUI_StayWithMe_SelectButtonStart",   fallback = "Start" },
+    { id = "back",    joypads = { "Back" },               labelKey = "IGUI_StayWithMe_SelectButtonBack",    fallback = "Back" },
+    { id = "guide",   joypads = { "Other" },              labelKey = "IGUI_StayWithMe_SelectButtonGuide",   fallback = "Guide" },
 }
 
 local function configuredSelectButton()
@@ -1006,6 +1112,15 @@ local CONTROLLER_BUTTONS = {
     { id = "dpadDown",  joypad = "DPadDown",   dpad = "down",  labelKey = "IGUI_StayWithMe_ControllerButtonDPadDown",  fallback = "D-Pad Down" },
     { id = "lstick",    joypad = "LStickButton",                labelKey = "IGUI_StayWithMe_ControllerButtonL3",        fallback = "L3" },
     { id = "rstick",    joypad = "RStickButton",                labelKey = "IGUI_StayWithMe_ControllerButtonR3",        fallback = "R3" },
+    { id = "a",         joypad = "AButton",                     labelKey = "IGUI_StayWithMe_ControllerButtonA",         fallback = "A" },
+    { id = "b",         joypad = "BButton",                     labelKey = "IGUI_StayWithMe_ControllerButtonB",         fallback = "B" },
+    { id = "x",         joypad = "XButton",                     labelKey = "IGUI_StayWithMe_ControllerButtonX",         fallback = "X" },
+    { id = "y",         joypad = "YButton",                     labelKey = "IGUI_StayWithMe_ControllerButtonY",         fallback = "Y" },
+    { id = "lb",        joypad = "LBumper",                     labelKey = "IGUI_StayWithMe_ControllerButtonL1",        fallback = "L1" },
+    { id = "rb",        joypad = "RBumper",                     labelKey = "IGUI_StayWithMe_ControllerButtonR1",        fallback = "R1" },
+    { id = "start",     joypad = "Start",                       labelKey = "IGUI_StayWithMe_ControllerButtonStart",     fallback = "Start" },
+    { id = "back",      joypad = "Back",                        labelKey = "IGUI_StayWithMe_ControllerButtonBack",      fallback = "Back" },
+    { id = "guide",     joypad = "Other",                       labelKey = "IGUI_StayWithMe_ControllerButtonGuide",     fallback = "Guide" },
 }
 
 local function configuredControllerButton()
@@ -1103,7 +1218,7 @@ function BridgeRadial.openTop(playerNum)
     guarded(fillTop, playerNum)
 end
 
-local RING_PARENT = { loot = "work", animals = "work", gardening = "work", seeds = "gardening", doors = "work" }
+local RING_PARENT = { loot = "work", animals = "work", gardening = "work", seeds = "gardening", doors = "work", doorsDoors = "doors", doorsWindows = "doors", doorsCurtains = "doors", lights = "doors" }
 
 local function fillRing(ring, playerNum)
     local menu = getPlayerRadialMenu(playerNum)
