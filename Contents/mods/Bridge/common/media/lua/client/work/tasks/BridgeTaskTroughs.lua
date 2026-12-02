@@ -123,36 +123,49 @@ local function troughServesChickens(iso)
     return yes
 end
 
-local function troughFindGrass(target)
-    local best, bestD = nil, nil
+local function troughFindGrass(target, body)
     if target == nil or BridgePlants == nil then return nil end
     local r = BridgeTask.TROUGH_GRASS_RADIUS or 12
     local z = target.z
+    local bad = BridgeTask.troughBadGrass
+    local cands = {}
     for x = target.x - r, target.x + r do
         for y = target.y - r, target.y + r do
-            local sq = nil
-            pcall(function() sq = getCell():getGridSquare(x, y, z) end)
-            if sq ~= nil and BridgePlants.squareGrass(sq) then
-                local blocked = false
-                pcall(function()
-                    if BridgeGardening ~= nil and BridgeGardening.plantAt ~= nil then
-                        blocked = BridgeGardening.plantAt(sq, false) ~= nil
+            if bad == nil or not bad[x .. "," .. y] then
+                local sq = nil
+                pcall(function() sq = getCell():getGridSquare(x, y, z) end)
+                if sq ~= nil and BridgePlants.squareGrass(sq) then
+                    local blocked = false
+                    pcall(function()
+                        if BridgeGardening ~= nil and BridgeGardening.plantAt ~= nil then
+                            blocked = BridgeGardening.plantAt(sq, false) ~= nil
+                        end
+                    end)
+                    if not blocked then
+                        pcall(function()
+                            if type(sq.hasFarmingPlant) == "function" then
+                                blocked = sq:hasFarmingPlant() == true
+                            end
+                        end)
                     end
-                end)
-                if not blocked then
-                    pcall(function() blocked = sq:isFarmPlot() == true end)
-                end
-                if not blocked then
-                    local d = (target.x - x) ^ 2 + (target.y - y) ^ 2
-                    if bestD == nil or d < bestD then
-                        best = { x = x, y = y, z = z }
-                        bestD = d
+                    if not blocked then
+                        local d = (target.x - x) ^ 2 + (target.y - y) ^ 2
+                        cands[#cands + 1] = { x = x, y = y, z = z, d = d }
                     end
                 end
             end
         end
     end
-    return best
+    table.sort(cands, function(a, b) return a.d < b.d end)
+    local hasReach = body ~= nil and BridgeMove ~= nil and type(BridgeMove.walkReach) == "function"
+    for i = 1, #cands do
+        local c = cands[i]
+        if not hasReach or BridgeMove.walkReach(body, c.x, c.y, z, 240, true, false) then
+            U.log(string.format("trough grass pick %d,%d,%d (cand %d/%d)", c.x, c.y, z, i, #cands))
+            return { x = c.x, y = c.y, z = z }
+        end
+    end
+    return nil
 end
 
 local function troughFindFeed(iso, body)
@@ -467,6 +480,7 @@ local function troughFeedUpdate(body, target)
         elseif Bridge.time - (BridgeTask.troughFeedAt or Bridge.time) > BridgeTask.TROUGH_PENDING_TIMEOUT then
             BridgeTask.troughFeedPending = nil
             BridgeTask.troughFeedAt = nil
+            BridgeTask.troughFeedPulled = true
         else
             return "busy"
         end
@@ -475,13 +489,25 @@ local function troughFeedUpdate(body, target)
         local here = false
         pcall(function() here = BridgeTask.lootSrc ~= nil and BridgeTask.lootSrc:contains(BridgeTask.lootPending) end)
         if (not here) or (Bridge.time - (BridgeTask.lootPendingAt or Bridge.time)) > BridgeTask.LOOT_TRANSFER_WAIT then
+            local doneItem = BridgeTask.lootPending
             BridgeTask.lootPending = nil
             BridgeTask.lootPendingAt = nil
             BridgeTask.lootNextAt = nil
             if not here then
                 BridgeTask.lootAct = nil
                 BridgeTask.lootSrc = nil
-                pcall(function() iso:onFoodAdded() end)
+                local inCont, contN = false, -1
+                pcall(function()
+                    inCont = cont:contains(doneItem) == true
+                    contN = cont:getItems():size()
+                end)
+                local _, _, fBefore, fMax = S.troughLevels(target)
+                local okAdd, errAdd = pcall(function() iso:onFoodAdded() end)
+                local _, _, fAfter = S.troughLevels(target)
+                U.log(string.format(
+                    "trough feed transfer item=%s inCont=%s contN=%d onFoodAdded=%s(%s) feed=%.2f->%.2f/%.2f",
+                    tostring(doneItem), tostring(inCont), contN, tostring(okAdd), tostring(errAdd),
+                    fBefore or -1, fAfter or -1, fMax or -1))
                 BridgeTask.troughTripFeed = (BridgeTask.troughTripFeed or 0) + 1
                 if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then Bridge.itemsChanged() end
             else
@@ -491,23 +517,34 @@ local function troughFeedUpdate(body, target)
         return "busy"
     end
     if BridgeTask.lootNextAt ~= nil and Bridge.time < BridgeTask.lootNextAt then return "busy" end
+    if (BridgeTask.troughTripFeed or 0) >= (BridgeTask.TROUGH_FEED_TRIP or 20) then
+        BridgeTask.troughFailed = true
+        if BridgeTask.troughSaidNoFeed ~= true then
+            BridgeTask.troughSaidNoFeed = true
+            Bridge.speak("JobTroughNoFeed")
+        end
+        return "done"
+    end
     local item = troughFindFeed(iso, body)
     if item == nil and BridgeTask.troughFeedPulled ~= true then
-        BridgeTask.troughFeedPulled = true
         local res = "unavailable"
         if BridgeFetch ~= nil and type(BridgeFetch.pull) == "function" then res = BridgeFetch.pull("animalFeed") end
         if res == "requested" then
             BridgeTask.troughFeedPending = true
             BridgeTask.troughFeedAt = Bridge.time
             return "busy"
+        elseif res == "moved" then
+            item = troughFindFeed(iso, body)
+            if item == nil then BridgeTask.troughFeedPulled = true end
+        else
+            BridgeTask.troughFeedPulled = true
         end
-        if res == "moved" then item = troughFindFeed(iso, body) end
     end
     if item == nil then
         if troughServesChickens(iso) then
             local grass = BridgeTask.troughGrassTarget
             if grass == nil then
-                grass = troughFindGrass(target)
+                grass = troughFindGrass(target, body)
                 BridgeTask.troughGrassTarget = grass
             end
             if grass ~= nil then
@@ -525,7 +562,7 @@ local function troughFeedUpdate(body, target)
                         markDone = function() end,
                     }, { __index = BridgeTask })
                 end
-                local res = BridgeTask.clearPlantStep(body, grass, "grass", nil, BridgeTask.troughClear)
+                local res, why = BridgeTask.clearPlantStep(body, grass, "grass", nil, BridgeTask.troughClear)
                 if res == "done" then
                     BridgeTask.troughClear = nil
                     BridgeTask.troughGrassTarget = nil
@@ -535,22 +572,28 @@ local function troughFeedUpdate(body, target)
                         BridgeTask.troughSaidGrass = true
                         Bridge.speak("JobTroughGrass")
                     end
-                elseif res == "unreachable" then
+                elseif res == "noRoom" then
                     BridgeTask.troughClear = nil
                     BridgeTask.troughGrassTarget = nil
+                    BridgeTask.troughFailed = true
+                    if BridgeTask.troughSaidNoFeed ~= true then
+                        BridgeTask.troughSaidNoFeed = true
+                        Bridge.speak("JobTroughNoFeed")
+                    end
+                    return "done"
+                elseif res == "unreachable" or res == "skip" then
+                    BridgeTask.troughBadGrass = BridgeTask.troughBadGrass or {}
+                    BridgeTask.troughBadGrass[grass.x .. "," .. grass.y] = true
+                    U.log(string.format("trough grass skip %d,%d res=%s why=%s",
+                        grass.x, grass.y, tostring(res), tostring(why)))
+                    BridgeTask.troughClear = nil
+                    BridgeTask.troughGrassTarget = nil
+                    BridgeTask.resetWalkDest()
                     BridgeTask.troughTripFeed = (BridgeTask.troughTripFeed or 0) + 1
                 end
                 return "busy"
             end
         end
-        if BridgeTask.troughSaidNoFeed ~= true then
-            BridgeTask.troughSaidNoFeed = true
-            BridgeTask.troughFailed = true
-            Bridge.speak("JobTroughNoFeed")
-        end
-        return "done"
-    end
-    if (BridgeTask.troughTripFeed or 0) >= (BridgeTask.TROUGH_FEED_TRIP or 20) then
         if BridgeTask.troughSaidNoFeed ~= true then
             BridgeTask.troughSaidNoFeed = true
             BridgeTask.troughFailed = true
@@ -697,6 +740,7 @@ function BridgeTask.troughUpdate(body)
         BridgeTask.troughFeedAt = nil
         BridgeTask.troughFeedStart = nil
         BridgeTask.troughGrassTarget = nil
+        BridgeTask.troughBadGrass = {}
         BridgeTask.troughGrassWaitAt = nil
         BridgeTask.troughClear = nil
         BridgeTask.troughFeedApproachFor = nil
@@ -718,7 +762,14 @@ function BridgeTask.troughUpdate(body)
         target = picked
     end
     local w = BridgeTask.troughWater
-    local sig = tostring(BridgeTask.troughPhase) .. ":" .. tostring(w and w.waterPhase)
+    local gt = BridgeTask.troughGrassTarget
+    local tc = BridgeTask.troughClear
+    local sig = tostring(BridgeTask.troughPhase)
+        .. ":" .. tostring(w and w.waterPhase)
+        .. ":" .. tostring(BridgeTask.troughTripFeed or 0)
+        .. ":" .. tostring(BridgeTask.lootPending ~= nil)
+        .. ":" .. (gt ~= nil and (gt.x .. "," .. gt.y) or "-")
+        .. ":" .. tostring(tc and tc.phase)
     if BridgeTask.troughSig ~= sig then
         BridgeTask.troughSig = sig
         BridgeTask.troughSigAt = Bridge.time
@@ -745,7 +796,18 @@ function BridgeTask.troughUpdate(body)
     end
     local moving = BridgeMove ~= nil
         and (BridgeMove.moving == true or BridgeMove.pathing == true or BridgeMove.steering == true)
-    local busy = BridgeTask.troughPending ~= nil or BridgeTask.lootPending ~= nil
+    local moveBusy = BridgeMove ~= nil and (
+        BridgeMove.doorAct ~= nil
+        or BridgeMove.cross ~= nil
+        or BridgeMove.pendingClimb ~= nil
+        or BridgeMove.window ~= nil
+    )
+    local busy = BridgeTask.troughPending ~= nil
+        or BridgeTask.troughFeedPending ~= nil
+        or BridgeTask.lootPending ~= nil
+        or BridgeTask.troughGrassWaitAt ~= nil
+        or (tc ~= nil and tc.phase == "work")
+        or moveBusy
         or (w ~= nil and (w.waterFill ~= nil or w.waterPhase == "pour"))
     if not moving and not busy and BridgeTask.troughSigAt ~= nil
             and (Bridge.time - BridgeTask.troughSigAt) > (5 * K.SECOND) then
