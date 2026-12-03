@@ -22,6 +22,8 @@ public final class SwmCompanion {
     private static volatile boolean disabled;
     private static volatile Field dueField;
     private static volatile Map<?, ?> layeredMap;
+    private static volatile Field lootTargetField;
+    private static volatile Field targetObjectField;
 
     private SwmCompanion() {
     }
@@ -127,6 +129,31 @@ public final class SwmCompanion {
         Object bridge = env == null ? null : env.rawget("Bridge");
         Object body = bridge instanceof KahluaTable ? ((KahluaTable) bridge).rawget("body") : null;
         return body instanceof IsoZombie ? body : null;
+    }
+
+    public static boolean companionTargeted() {
+        Object body = resolveBody();
+        if (body == null) return false;
+        try {
+            Field tf = lootTargetField;
+            if (tf == null) {
+                Class<?> lootMenu = Class.forName("viewpoint.interact.LootMenu", false, SwmCompanion.class.getClassLoader());
+                tf = lootMenu.getDeclaredField("target");
+                tf.setAccessible(true);
+                lootTargetField = tf;
+            }
+            Object target = tf.get(null);
+            if (target == null) return false;
+            Field of = targetObjectField;
+            if (of == null) {
+                of = target.getClass().getDeclaredField("object");
+                of.setAccessible(true);
+                targetObjectField = of;
+            }
+            return of.get(target) == body;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static Object resolvePuppet() {

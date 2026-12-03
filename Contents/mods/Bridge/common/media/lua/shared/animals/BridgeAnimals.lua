@@ -9,6 +9,65 @@ end
 
 BridgeAnimals.wanted = modActive("VRaptor") or modActive("WolfPredator")
 
+local function addAnimals(out, seen, list)
+    if list == nil then return end
+    local size = 0
+    pcall(function() size = list:size() end)
+    if size > 0 then
+        for i = 0, size - 1 do
+            local a = nil
+            pcall(function() a = list:get(i) end)
+            if a ~= nil and not seen[a] then
+                seen[a] = true
+                out[#out + 1] = a
+            end
+        end
+        return
+    end
+    if type(list.iterator) == "function" then
+        pcall(function()
+            local it = list:iterator()
+            while it:hasNext() do
+                local a = it:next()
+                if a ~= nil and not seen[a] then
+                    seen[a] = true
+                    out[#out + 1] = a
+                end
+            end
+        end)
+    end
+end
+
+function BridgeAnimals.eachAnimal(fn)
+    local out, seen = {}, {}
+    pcall(function()
+        local cell = getCell()
+        if cell ~= nil then addAnimals(out, seen, cell:getAnimals()) end
+    end)
+    pcall(function()
+        if DesignationZoneAnimal == nil or DesignationZoneAnimal.getAllZones == nil then return end
+        local zones = DesignationZoneAnimal.getAllZones()
+        local size = 0
+        pcall(function() size = zones:size() end)
+        for i = 0, size - 1 do
+            local zone = nil
+            pcall(function() zone = zones:get(i) end)
+            if zone ~= nil then
+                local list = nil
+                pcall(function()
+                    if zone.getAnimalsConnected ~= nil then
+                        list = zone:getAnimalsConnected()
+                    elseif zone.getAnimals ~= nil then
+                        list = zone:getAnimals()
+                    end
+                end)
+                addAnimals(out, seen, list)
+            end
+        end
+    end)
+    for i = 1, #out do fn(out[i]) end
+end
+
 local function isDead(a)
     local dead = false
     pcall(function() dead = a:isDead() == true end)

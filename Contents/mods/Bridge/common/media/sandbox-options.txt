@@ -118,11 +118,12 @@ option StayWithMe.BreathingVolume
     valueTranslation = StayWithMe_BreathingVolume_Values,
 }
 
-option StayWithMe.CarSeatPuppet
+option StayWithMe.SeatPuppetKey
 {
-    type = boolean, default = false,
+    type = enum, numValues = 139, default = 17,
     page = StayWithMe,
-    translation = StayWithMe_CarSeatPuppet,
+    translation = StayWithMe_SeatPuppetKey,
+    valueTranslation = StayWithMe_CompanionWheelKey_Values,
 }
 
 option StayWithMe.SpeechLanguage

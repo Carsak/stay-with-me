@@ -73,16 +73,20 @@ function BridgeHomeChoresTab:createChildren()
         self.homePage:initialise()
         self:addChild(self.homePage)
     end
-    if BridgeChoresTab ~= nil then
-        self.choresPage = BridgeChoresTab:new(0, switchH, self.width, BridgeChoresTab.heightFor(self.width))
-        self.choresPage:initialise()
-        self:addChild(self.choresPage)
-    end
     self.mode = (BridgeWindow ~= nil and BridgeWindow.homeMode) or "home"
     self:applyMode()
 end
 
+function BridgeHomeChoresTab:ensureChoresPage()
+    if self.choresPage ~= nil or BridgeChoresTab == nil then return end
+    local switchH = BridgeHomeChoresTab.switchHeight()
+    self.choresPage = BridgeChoresTab:new(0, switchH, self.width, BridgeChoresTab.heightFor(self.width))
+    self.choresPage:initialise()
+    self:addChild(self.choresPage)
+end
+
 function BridgeHomeChoresTab:applyMode()
+    if self.mode == "chores" then self:ensureChoresPage() end
     local store = self.mode == "chores"
     if self.homePage ~= nil then self.homePage:setVisible(not store) end
     if self.choresPage ~= nil then self.choresPage:setVisible(store) end
@@ -106,6 +110,7 @@ end
 function BridgeHomeChoresTab:setMode(mode)
     if mode ~= "home" and mode ~= "chores" then return end
     self.mode = mode
+    if mode == "chores" then self:ensureChoresPage() end
     if BridgeWindow ~= nil then BridgeWindow.homeMode = mode end
     self:applyMode()
     if BridgeWindow ~= nil and type(BridgeWindow.contentHeight) == "function" then

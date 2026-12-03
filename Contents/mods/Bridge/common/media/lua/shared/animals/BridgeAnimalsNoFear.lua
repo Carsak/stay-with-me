@@ -4,6 +4,9 @@ BridgeAnimalsNoFear.npcCalm = true
 
 function BridgeAnimalsNoFear.isCompanionZombie(z)
     if z == nil then return false end
+    local puppet = false
+    pcall(function() puppet = z:getVariableBoolean("SWMSeatPuppet") == true end)
+    if puppet then return true end
     local companion = rawget(_G, "BridgeCompanion")
     if type(companion) ~= "table" or type(companion.isBody) ~= "function" then return false end
     local ok, yes = pcall(companion.isBody, z)
@@ -73,8 +76,8 @@ Events.OnGameStart.Add(function()
             end
         end
     end
-    print("[BridgeAnimalsNoFear] fleeZombies=false species=" .. tostring(n)
-        .. " wild skipped=" .. tostring(wild))
+    print("[BridgeAnimalsNoFear] engine zombie fear off species=" .. tostring(n)
+        .. " wild skipped=" .. tostring(wild) .. " real-zombie fear=on")
 end)
 
 if Events.OnServerStarted ~= nil then

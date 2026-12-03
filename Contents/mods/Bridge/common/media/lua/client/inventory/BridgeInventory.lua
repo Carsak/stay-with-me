@@ -4,6 +4,17 @@
 
 
 BridgeInventory = BridgeInventory or {}
+
+function BridgeInventory.annotatedMap(item)
+    if item == nil then return false end
+    local isMap = false
+    pcall(function() isMap = item:IsMap() == true end)
+    if not isMap then return false end
+    local stash = nil
+    pcall(function() stash = item:getStashMap() end)
+    return type(stash) == "string" and stash ~= ""
+end
+
 BridgeInventory.reach = 2.0
 BridgeInventory.keep = 4.5
 BridgeInventory.keepOpen = 8.0
@@ -3722,6 +3733,7 @@ function BridgeInventory.giftOption(context, b, player, list, dest)
     if context == nil or list == nil or #list == 0 then return end
     local item = list[1]
     if item == nil then return end
+    if BridgeInventory.annotatedMap(item) then return end
     if dest == nil then
         if b == nil then return end
         pcall(function() dest = b:getInventory() end)
@@ -4613,6 +4625,11 @@ function BridgeInventory.receive(args)
             end
             local obj = p and p.item or nil
             if obj ~= nil then
+                if BridgeInventory.annotatedMap(obj) then
+                    failed = "annotated map blocked"
+                    failedAt = i
+                    break
+                end
                 local old = obj:getContainer()
                 if old ~= nil then old:Remove(obj) end
                 dest:AddItem(obj)
@@ -4663,7 +4680,7 @@ function BridgeInventory.relayGive(h)
             pcall(function() id = g:getID() end)
             local found = nil
             if id ~= nil then pcall(function() found = inv:getItemWithIDRecursiv(id) end) end
-            if found ~= nil then items[#items + 1] = found end
+            if found ~= nil and not BridgeInventory.annotatedMap(found) then items[#items + 1] = found end
         end
     end
     if #items == 0 then
@@ -4672,7 +4689,7 @@ function BridgeInventory.relayGive(h)
             local found = inv:getItemWithIDRecursiv(h.id)
             if found ~= nil then it = found end
         end)
-        if it ~= nil then items[1] = it end
+        if it ~= nil and not BridgeInventory.annotatedMap(it) then items[1] = it end
     end
     if #items == 0 then return end
     local dest = h.dest
@@ -4698,6 +4715,7 @@ end
 
 
 function BridgeInventory.giveDirect(item, why)
+    if BridgeInventory.annotatedMap(item) then return false end
     if Bridge ~= nil and type(Bridge.itemsChanged) == "function" then Bridge.itemsChanged() end
     local b = body()
     local red = BridgeData.owner()
@@ -5054,12 +5072,19 @@ if ISInventoryTransferAction ~= nil and not ISInventoryTransferAction.bridgeWrap
             local ids = {}
             for i = 1, #self.group do
                 local it = self.group[i]
-                local id = nil
-                pcall(function() id = it:getID() end)
-                if id ~= nil then
-                    ids[#ids + 1] = id
-                    BridgeInventory.pending[id] = { item = it, dest = self.destContainer }
+                if not BridgeInventory.annotatedMap(it) then
+                    local id = nil
+                    pcall(function() id = it:getID() end)
+                    if id ~= nil then
+                        ids[#ids + 1] = id
+                        BridgeInventory.pending[id] = { item = it, dest = self.destContainer }
+                    end
                 end
+            end
+            if #ids == 0 then
+                self.missing = true
+                self.action:setTime(0)
+                return
             end
             sendClientCommand(self.character, "Bridge", "give", { ids = ids, token = self.token, srcRef = self.bridgeSrc })
         else

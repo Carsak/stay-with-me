@@ -1280,10 +1280,16 @@ local function pickTarget(body, red, mode)
 
 
             local isRemote = z ~= nil and remoteZombie(z)
+            local gone = false
+            if z ~= nil and type(z.isExistInTheWorld) == "function" then
+                local okWorld, inWorld = pcall(function() return z:isExistInTheWorld() end)
+                gone = okWorld and inWorld == false
+            end
             local reason = nil
             if z == nil then reason = "dead"
             elseif banned then reason = "banned"
             elseif busy then reason = "busy"
+            elseif gone then reason = "gone"
             elseif isBody(z) then reason = "harmless"
             elseif not (zsAlive(z) and zsHealth(z)) then reason = "dead"
             elseif zsRisen(z, red) then reason = "dead"
@@ -1292,7 +1298,7 @@ local function pickTarget(body, red, mode)
             elseif not visible(z, anchor) then reason = "invisible"
             end
             local candScore = nil
-            if z ~= nil and not banned and not busy and not isBody(z) and zsAlive(z) and zsHealth(z)
+            if z ~= nil and not banned and not busy and not gone and not isBody(z) and zsAlive(z) and zsHealth(z)
                 and not zsRisen(z, red)
                 and math.abs(z:getZ() - anchor:getZ()) < 0.8 and not zsHarmless(z) and visible(z, anchor) then
                 local dRed = dist(z, red)
@@ -1400,6 +1406,10 @@ end
 local function validTargetUncached(z, body, red, mode)
     mode = mode or BridgeFight.mode()
     if z == nil then return false end
+    if type(z.isExistInTheWorld) == "function" then
+        local okWorld, inWorld = pcall(function() return z:isExistInTheWorld() end)
+        if okWorld and inWorld == false then return false end
+    end
     local meetDefense = false
     local anchor = red
     if BridgeMeet ~= nil and type(BridgeMeet.selfDefense) == "function" and BridgeMeet.selfDefense() then

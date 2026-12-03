@@ -11,6 +11,9 @@ S.SWEEP_TICKS = 18000
 S.IS_CACHE_TICKS = 60
 S.SWEEP_CACHE_TICKS = 240
 S.ENABLED_CACHE_TICKS = 30
+S.KEY_NAME = "Companion Seat Puppet"
+S.KEY_SECTION = "[Companion]"
+S.DEFAULT_KEY = (Keyboard and Keyboard.KEY_F7) or 0
 
 S.p = nil
 S.voiceTicks = 0
@@ -26,6 +29,10 @@ S.swap = false
 S.sweepUntil = nil
 S.sweepQueue = {}
 S.sweepCount = 0
+S.corpseUntil = nil
+S.corpseX = nil
+S.corpseY = nil
+S.corpseZ = nil
 S.isCache = setmetatable({}, { __mode = "k" })
 S.sweepCache = setmetatable({}, { __mode = "k" })
 S.offsetCache = setmetatable({}, { __mode = "k" })
@@ -51,7 +58,7 @@ local function store(create)
     local st = md.seatPuppet
     if type(st) ~= "table" then
         if create ~= true then return nil end
-        st = { off = {}, ids = {} }
+        st = { off = {}, ids = {}, on = false }
         md.seatPuppet = st
         return st
     end
@@ -89,14 +96,26 @@ function S.enabled()
     local now = (Bridge ~= nil and Bridge.time) or 0
     local c = S.enabledCache
     if c ~= nil and now - c.tick < S.ENABLED_CACHE_TICKS then return c.value end
-    if BridgeData == nil or type(BridgeData.sandboxFlag) ~= "function" then
-        S.enabledCache = { tick = now, value = false }
-        return false
-    end
-    local ok, v = pcall(BridgeData.sandboxFlag, "CarSeatPuppet", false)
-    local value = ok and v == true
+    local st = store(false)
+    local value = st ~= nil and st.on == true
     S.enabledCache = { tick = now, value = value }
     return value
+end
+
+function S.toggle()
+    if Bridge ~= nil and Bridge.mp then return false end
+    local st = store(true)
+    if st == nil then return false end
+    st.on = not st.on
+    S.enabledCache = nil
+    if st.on then
+        if BridgeCar ~= nil and BridgeCar.state == "inside" and BridgeCar.car ~= nil then
+            S.show(BridgeCar.car)
+        end
+    elseif S.p ~= nil then
+        S.hide("toggle")
+    end
+    return st.on == true
 end
 
 function S.is(z)
@@ -353,6 +372,7 @@ local function place(car, seat)
     pcall(function() p:setKnockedDown(false) end)
     pcall(function() p:setOnFloor(false) end)
     pcall(function() p:setFallOnFront(false) end)
+    pcall(function() p:setInvulnerable(true) end)
     local shoot = true
     pcall(function() shoot = p:isShootable() == true end)
     if shoot then pcall(function() p:setShootable(false) end) end
@@ -566,6 +586,33 @@ local function sweepTick()
     S.sweepCount = 0
 end
 
+local function puppetCorpseSweep()
+    if S.corpseUntil == nil then return end
+    local now = (Bridge ~= nil and Bridge.time) or 0
+    if now > S.corpseUntil then
+        S.corpseUntil, S.corpseX, S.corpseY, S.corpseZ = nil, nil, nil, nil
+        return
+    end
+    local cell = getCell()
+    if cell == nil or S.corpseX == nil then return end
+    local cx, cy, cz = math.floor(S.corpseX), math.floor(S.corpseY), math.floor(S.corpseZ)
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            local sq = cell:getGridSquare(cx + dx, cy + dy, cz)
+            if sq ~= nil then
+                local list = sq:getDeadBodys()
+                for i = (list and list:size() or 0) - 1, 0, -1 do
+                    local c = list:get(i)
+                    if c ~= nil and S.isCorpse(c) then
+                        pcall(function() sq:removeCorpse(c, false) end)
+                        log("puppet corpse removed at " .. tostring(cx + dx) .. "," .. tostring(cy + dy))
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function trackPlayerSeat(car, red)
     if red == nil then
         S.playerSeat, S.playerPrevSeat = nil, nil
@@ -630,10 +677,11 @@ function S.hide(why)
     pcall(function() p:setCollidable(true) end)
     pcall(function() p:setbClimbing(false) end)
     pcall(function() p:setDressInRandomOutfit(true) end)
+    local dead = why == "dead"
     pcall(function()
         local md = p:getModData()
         if type(md) == "table" then
-            md.swmSeatPuppet = nil
+            if not dead then md.swmSeatPuppet = nil end
             md.ST_Ignore = nil
             md.RandomZedsExcluded = nil
             md.bScroungerorIncomprehensiveRolled = nil
@@ -669,6 +717,7 @@ end
 
 function S.tick()
     sweepTick()
+    puppetCorpseSweep()
     if not S.enabled() then
         S.treatAnim, S.treatApplied = nil, nil
         if S.p ~= nil then S.hide("off") end
@@ -800,6 +849,61 @@ function S.offsetLines()
     return out
 end
 
+function S.installKeybind()
+    if S.keybindDone then return end
+    if type(keyBinding) ~= "table" then return end
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_NAME then
+            S.keybindDone = true
+            return
+        end
+    end
+    local hasSection = false
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_SECTION then hasSection = true break end
+    end
+    if not hasSection then table.insert(keyBinding, { value = S.KEY_SECTION }) end
+    local key = (Keyboard and Keyboard.KEY_F7) or S.DEFAULT_KEY
+    table.insert(keyBinding, { value = S.KEY_NAME, key = key })
+    S.keybindDone = true
+    log("keybind registered")
+end
+
+function S.applyKeybind()
+    if type(keyBinding) ~= "table" then return false end
+    local index = nil
+    if SandboxVars ~= nil and SandboxVars.StayWithMe ~= nil then
+        index = tonumber(SandboxVars.StayWithMe.SeatPuppetKey)
+    end
+    local code = nil
+    if index ~= nil and BridgeRadial ~= nil and type(BridgeRadial.sandboxKeyCode) == "function" then
+        code = BridgeRadial.sandboxKeyCode(index)
+    end
+    if type(code) ~= "number" then code = (Keyboard and Keyboard.KEY_F7) or S.DEFAULT_KEY end
+    for _, bind in ipairs(keyBinding) do
+        if type(bind) == "table" and bind.value == S.KEY_NAME then
+            bind.key = code
+            break
+        end
+    end
+    if MainOptions ~= nil and type(MainOptions.keys) == "table" then
+        for _, bind in ipairs(MainOptions.keys) do
+            if type(bind) == "table" and bind.value == S.KEY_NAME then bind.key = code end
+        end
+    end
+    pcall(function() getCore():addKeyBinding(S.KEY_NAME, code, 0, false, false, false) end)
+    return true
+end
+
+function S.onKeyPressed(key)
+    if Bridge ~= nil and Bridge.mp then return end
+    if getSpecificPlayer(0) == nil then return end
+    if MainScreen == nil or MainScreen.instance == nil or not MainScreen.instance.inGame then return end
+    local hit = false
+    pcall(function() hit = getCore():isKey(S.KEY_NAME, key) == true end)
+    if hit then S.toggle() end
+end
+
 local function installMutants()
     local m = nil
     pcall(function() m = PZTheMutants end)
@@ -839,6 +943,7 @@ Events.OnGameStart.Add(function()
     S.strippedCache = nil
     S.tickNext = nil
     S.sweepUntil = nil
+    S.corpseUntil, S.corpseX, S.corpseY, S.corpseZ = nil, nil, nil, nil
     if S.enabled() then
         local st = store(false)
         local hasIds = false
@@ -852,15 +957,22 @@ Events.OnGameStart.Add(function()
         end
     end
     installMutants()
+    S.installKeybind()
+    S.applyKeybind()
 end)
 
 Events.OnSave.Add(function() S.hide("save") end)
 
 Events.OnZombieDead.Add(function(z)
     if not S.is(z) then return end
+    local now = (Bridge ~= nil and Bridge.time) or 0
+    pcall(function()
+        S.corpseX, S.corpseY, S.corpseZ = z:getX(), z:getY(), z:getZ()
+        S.corpseUntil = now + 300
+    end)
     S.losses = S.losses + 1
     S.hide("dead")
-    S.retryAt = (Bridge ~= nil and Bridge.time or 0) + S.RETRY_TICKS
+    S.retryAt = now + S.RETRY_TICKS
 end)
 
 Events.OnZombieUpdate.Add(function(z)
@@ -903,3 +1015,8 @@ Events.OnZombieUpdate.Add(function(z)
     S.sweepQueue[z] = id
     S.sweepCache[z] = { tick = now, value = true }
 end)
+
+S.installKeybind()
+if Events ~= nil and Events.OnKeyStartPressed ~= nil then
+    Events.OnKeyStartPressed.Add(S.onKeyPressed)
+end

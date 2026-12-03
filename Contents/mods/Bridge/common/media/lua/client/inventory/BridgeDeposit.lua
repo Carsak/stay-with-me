@@ -68,10 +68,14 @@ local function itemId(item)
 end
 
 local function itemWeight(item)
-    if BridgeTask ~= nil and type(BridgeTask.lootWeight) == "function" then return BridgeTask.lootWeight(item) end
-    local w = 0
-    pcall(function() w = item:getUnequippedWeight() or 0 end)
-    return tonumber(w) or 0
+    local w = nil
+    pcall(function() w = item:getUnequippedWeight() end)
+    if type(w) ~= "number" or w < 0 then
+        w = nil
+        pcall(function() w = item:getActualWeight() end)
+    end
+    if type(w) ~= "number" or w < 0 then w = 0 end
+    return w
 end
 
 local function isContainerItem(item)
@@ -447,7 +451,7 @@ function BridgeDeposit.explain(body)
             end
         end)
     end
-    local all, candidates = {}, {}
+    local all, candidates, storableOf = {}, {}, {}
     for i = 1, #invs do
         local items = nil
         pcall(function() items = invs[i]:getItems() end)
@@ -457,7 +461,9 @@ function BridgeDeposit.explain(body)
                 if item ~= nil and not seen[item] then
                     seen[item] = true
                     all[#all + 1] = item
-                    if BridgeDeposit.storable(item, body, home) then candidates[#candidates + 1] = item end
+                    local okStore = BridgeDeposit.storable(item, body, home)
+                    storableOf[item] = okStore
+                    if okStore then candidates[#candidates + 1] = item end
                 end
             end
         end
@@ -466,7 +472,7 @@ function BridgeDeposit.explain(body)
     for i = 1, #all do
         local item = all[i]
         local reason = nil
-        if BridgeDeposit.storable(item, body, home) then
+        if storableOf[item] then
             reason = keep[item] and "reserved" or "storable"
         else
             reason = reasonFor(item, body, home, keep)
@@ -507,6 +513,9 @@ function BridgeDeposit.destUsable(t)
     if burningSquare(t.x, t.y, t.z) then return false end
     local obj = t.obj
     if obj ~= nil and lockedTo(obj, owner()) then return false end
+    if obj ~= nil and BridgeWorkSelect ~= nil
+            and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(obj) then return false end
     return true
 end
 
@@ -555,6 +564,8 @@ end
 
 local function objectTargets(o, list, seen, player, cap)
     if o == nil then return end
+    if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(o) then return end
     if lockedTo(o, player) then return end
     local n = 0
     pcall(function() n = o:getContainerCount() end)
@@ -830,10 +841,17 @@ function BridgeDeposit.sendStoreRefs()
     end
 end
 
+local markedCacheRefs, markedCacheAt, markedCacheOut = nil, nil, nil
+local MARKED_CACHE_TTL = 30
+
 function BridgeDeposit.markedTargets(prune)
     local list, kept = {}, {}
     local rec = store()
     local refs = type(rec) == "table" and type(rec.storeRefs) == "table" and rec.storeRefs or {}
+    if prune == false and markedCacheRefs == refs and markedCacheOut ~= nil
+            and (Bridge.time or 0) - (markedCacheAt or 0) < MARKED_CACHE_TTL then
+        return markedCacheOut
+    end
     for i = 1, #refs do
         local t = BridgeDeposit.resolveStoredRef(refs[i])
         if t ~= nil then
@@ -848,6 +866,9 @@ function BridgeDeposit.markedTargets(prune)
         log(string.format("marked prune removed=%d total=%d", pruned, #kept))
     end
     log(string.format("marked resolve total=%d valid=%d pruned=%d", #refs, #list, pruned))
+    if prune == false then
+        markedCacheRefs, markedCacheAt, markedCacheOut = refs, Bridge.time or 0, list
+    end
     return list
 end
 
@@ -875,6 +896,11 @@ end
 
 function BridgeDeposit.toggleMark(cont)
     if not BridgeDeposit.homeMarkHere() then return nil end
+    local obj = nil
+    pcall(function() obj = cont:getParent() end)
+    if obj ~= nil and BridgeWorkSelect ~= nil
+            and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(obj) then return nil end
     local ref = nil
     pcall(function() ref = BridgeInventory.destRef(cont) end)
     local key = BridgeData.storeRefKey(ref)
@@ -1169,6 +1195,7 @@ function BridgeDeposit.clear()
     BridgeDeposit.catCache = {}
     BridgeDeposit.catTypeCache = {}
     wornSetBody, wornSetValue, wornSetAt = nil, nil, nil
+    markedCacheRefs, markedCacheAt, markedCacheOut = nil, nil, nil
     if BridgeTask ~= nil and type(BridgeTask.lootAbortAct) == "function" then pcall(BridgeTask.lootAbortAct) end
     if BridgeMove ~= nil then BridgeMove.holdDoors = false end
     saveOutfit()
@@ -1375,10 +1402,7 @@ local function buildPlan(job, body)
                     end
                     remain[key] = left
                 end
-                local w = 0
-                if BridgeTask ~= nil and type(BridgeTask.actualWeight) == "function" then
-                    w = BridgeTask.actualWeight(item)
-                end
+                local w = itemWeight(item)
                 if left == math.huge or left - w >= -0.001 then
                     local g = groups[key]
                     if g == nil then
@@ -1487,7 +1511,7 @@ local function depositTake(body, item, target, available, home, job, actor)
         remaining = BridgeTask.remainingCapacity(dest, chr)
         cap = BridgeTask.batchLimit(item, remaining)
         budget = BridgeTask.batchWeight(item)
-        actual = BridgeTask.actualWeight(item)
+        actual = itemWeight(item)
     end
     local full = jobFull(job, item)
     for i = 1, #(available or {}) do
@@ -1500,7 +1524,7 @@ local function depositTake(body, item, target, available, home, job, actor)
             if #group >= cap then break end
             if weightMode and BridgeTask ~= nil then
                 local bw = BridgeTask.batchWeight(it)
-                local aw = BridgeTask.actualWeight(it)
+                local aw = itemWeight(it)
                 if budget + bw > BridgeTask.TRANSFER_WEIGHT_BUDGET + 1e-9 then break end
                 if remaining ~= math.huge and actual + aw > remaining + 1e-9 then break end
                 budget = budget + bw
@@ -1512,10 +1536,7 @@ local function depositTake(body, item, target, available, home, job, actor)
     local t = depositTime(group)
     local tw = 0
     for i = 1, #group do
-        local iw = 0
-        pcall(function() iw = group[i]:getActualWeight() or 0 end)
-        if iw > 3 then iw = 3 end
-        tw = tw + iw
+        tw = tw + itemWeight(group[i])
     end
     local ok = false
     pcall(function()

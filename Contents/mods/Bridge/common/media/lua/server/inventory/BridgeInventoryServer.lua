@@ -568,7 +568,8 @@ BridgeServer.Commands.take = function(player, args)
             if not allowed then return fail("item not allowed") end
             local w = 0
             pcall(function() w = probe:getUnequippedWeight() or 0 end)
-            wsum = wsum + (tonumber(w) or 0)
+            w = (tonumber(w) or 0) + ((recs[i].fl ~= nil and tonumber(recs[i].fa)) or 0)
+            wsum = wsum + w
         end
         local free = nil
         pcall(function() free = destC:getEffectiveCapacity(player) - destC:getContentsWeight() end)

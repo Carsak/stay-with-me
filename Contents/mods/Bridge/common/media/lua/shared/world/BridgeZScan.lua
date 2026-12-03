@@ -40,6 +40,17 @@ S.TAGS = {
     ["fastforward.sight"] = true,
     ["watch.others"] = true,
     ["server.othersNear"] = true,
+    ["animals.threat"] = true,
+    ["agent.threat"] = true,
+    ["meet.count"] = true,
+    ["callout.sight"] = true,
+    ["mourn.threat"] = true,
+    ["claim.blockers"] = true,
+    ["owner.risen"] = true,
+    ["compat.swm"] = true,
+    ["compat.companion"] = true,
+    ["torch.marked"] = true,
+    ["companion.bodies"] = true,
 }
 
 local function newStats()
@@ -924,6 +935,17 @@ S.TAG_AGE = {
     ["sleep.only"] = "zscanTight",
     ["sleep.search"] = "zscanTight",
     ["sleep.speed"] = "zscanTight",
+    ["animals.threat"] = "zscanShort",
+    ["agent.threat"] = "zscanShort",
+    ["meet.count"] = "zscan",
+    ["callout.sight"] = "zscanShort",
+    ["mourn.threat"] = "zscanShort",
+    ["claim.blockers"] = "zscan",
+    ["owner.risen"] = "zscan",
+    ["compat.swm"] = "zscanShort",
+    ["compat.companion"] = "zscanShort",
+    ["torch.marked"] = "zscan",
+    ["companion.bodies"] = "zscan",
 }
 
 local function optsTag(opts)

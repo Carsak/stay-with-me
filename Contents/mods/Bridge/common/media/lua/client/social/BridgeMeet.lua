@@ -549,7 +549,13 @@ local function boardOpening(entry, red)
 end
 
 local function countZombies(x, y, z, radius)
-    local n = 0
+    local n = nil
+    if BridgeZScan ~= nil and type(BridgeZScan.count) == "function"
+            and type(BridgeZScan.ready) == "function" and BridgeZScan.ready() then
+        n = BridgeZScan.count(x, y, z, radius, "raw", { tag = "meet.count", zTol = 1 })
+    end
+    if n ~= nil then return n end
+    n = 0
     pcall(function()
         local list = getCell():getZombieList()
         for i = 0, list:size() - 1 do
