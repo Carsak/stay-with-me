@@ -522,14 +522,26 @@ function BridgeWorkSelect.stainsIn(b)
 end
 
 
+function BridgeWorkSelect.isBlockedStorageTarget(o)
+    if o == nil then return false end
+    if BridgeWash ~= nil and type(BridgeWash.isFeedingTrough) == "function" then
+        local trough = false
+        pcall(function() trough = BridgeWash.isFeedingTrough(o) == true end)
+        if trough then return true end
+    end
+    local stove, fireplace, barbecue = false, false, false
+    pcall(function() stove = instanceof(o, "IsoStove") == true end)
+    pcall(function() fireplace = instanceof(o, "IsoFireplace") == true end)
+    pcall(function() barbecue = instanceof(o, "IsoBarbecue") == true end)
+    return stove or fireplace or barbecue
+end
+
 local function lootAllowedContainer(c, o)
     local ok = true
     pcall(function()
         if o ~= nil and instanceof(o, "IsoThumpable") and o:isLockedToCharacter(BridgeData.owner()) then ok = false end
     end)
-    if ok and o ~= nil and BridgeWash ~= nil and type(BridgeWash.isFeedingTrough) == "function" then
-        pcall(function() if BridgeWash.isFeedingTrough(o) then ok = false end end)
-    end
+    if ok and o ~= nil and BridgeWorkSelect.isBlockedStorageTarget(o) then ok = false end
     if ok and BridgeInventory ~= nil then
         pcall(function() if BridgeInventory.inBody(c) or BridgeInventory.isHers(c) then ok = false end end)
     end

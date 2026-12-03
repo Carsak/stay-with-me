@@ -9815,8 +9815,21 @@ function Bridge.dropStale(id, oid, x, y, z)
             pcall(function() Bridge.unhumanize(b, true) end)
             pcall(function() b:removeFromSquare() end)
             pcall(function() b:removeFromWorld() end)
+            pcall(function() if Bridge.seen ~= nil then Bridge.seen[b] = nil end end)
+            pcall(function()
+                if BridgeFight ~= nil then
+                    if BridgeFight.target == b then
+                        BridgeFight.target = nil
+                        BridgeFight.state = "idle"
+                    end
+                    if BridgeFight.blacklist ~= nil then BridgeFight.blacklist[b] = nil end
+                end
+            end)
             n = n + 1
         end
+        pcall(function()
+            if BridgeZS ~= nil then BridgeZS.invalidate("cell") end
+        end)
     end)
     return n
 end

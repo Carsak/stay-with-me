@@ -513,6 +513,9 @@ function BridgeDeposit.destUsable(t)
     if burningSquare(t.x, t.y, t.z) then return false end
     local obj = t.obj
     if obj ~= nil and lockedTo(obj, owner()) then return false end
+    if obj ~= nil and BridgeWorkSelect ~= nil
+            and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(obj) then return false end
     return true
 end
 
@@ -561,6 +564,8 @@ end
 
 local function objectTargets(o, list, seen, player, cap)
     if o == nil then return end
+    if BridgeWorkSelect ~= nil and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(o) then return end
     if lockedTo(o, player) then return end
     local n = 0
     pcall(function() n = o:getContainerCount() end)
@@ -891,6 +896,11 @@ end
 
 function BridgeDeposit.toggleMark(cont)
     if not BridgeDeposit.homeMarkHere() then return nil end
+    local obj = nil
+    pcall(function() obj = cont:getParent() end)
+    if obj ~= nil and BridgeWorkSelect ~= nil
+            and type(BridgeWorkSelect.isBlockedStorageTarget) == "function"
+            and BridgeWorkSelect.isBlockedStorageTarget(obj) then return nil end
     local ref = nil
     pcall(function() ref = BridgeInventory.destRef(cont) end)
     local key = BridgeData.storeRefKey(ref)

@@ -29,6 +29,10 @@ S.swap = false
 S.sweepUntil = nil
 S.sweepQueue = {}
 S.sweepCount = 0
+S.corpseUntil = nil
+S.corpseX = nil
+S.corpseY = nil
+S.corpseZ = nil
 S.isCache = setmetatable({}, { __mode = "k" })
 S.sweepCache = setmetatable({}, { __mode = "k" })
 S.offsetCache = setmetatable({}, { __mode = "k" })
@@ -368,6 +372,7 @@ local function place(car, seat)
     pcall(function() p:setKnockedDown(false) end)
     pcall(function() p:setOnFloor(false) end)
     pcall(function() p:setFallOnFront(false) end)
+    pcall(function() p:setInvulnerable(true) end)
     local shoot = true
     pcall(function() shoot = p:isShootable() == true end)
     if shoot then pcall(function() p:setShootable(false) end) end
@@ -581,6 +586,33 @@ local function sweepTick()
     S.sweepCount = 0
 end
 
+local function puppetCorpseSweep()
+    if S.corpseUntil == nil then return end
+    local now = (Bridge ~= nil and Bridge.time) or 0
+    if now > S.corpseUntil then
+        S.corpseUntil, S.corpseX, S.corpseY, S.corpseZ = nil, nil, nil, nil
+        return
+    end
+    local cell = getCell()
+    if cell == nil or S.corpseX == nil then return end
+    local cx, cy, cz = math.floor(S.corpseX), math.floor(S.corpseY), math.floor(S.corpseZ)
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            local sq = cell:getGridSquare(cx + dx, cy + dy, cz)
+            if sq ~= nil then
+                local list = sq:getDeadBodys()
+                for i = (list and list:size() or 0) - 1, 0, -1 do
+                    local c = list:get(i)
+                    if c ~= nil and S.isCorpse(c) then
+                        pcall(function() sq:removeCorpse(c, false) end)
+                        log("puppet corpse removed at " .. tostring(cx + dx) .. "," .. tostring(cy + dy))
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function trackPlayerSeat(car, red)
     if red == nil then
         S.playerSeat, S.playerPrevSeat = nil, nil
@@ -645,10 +677,11 @@ function S.hide(why)
     pcall(function() p:setCollidable(true) end)
     pcall(function() p:setbClimbing(false) end)
     pcall(function() p:setDressInRandomOutfit(true) end)
+    local dead = why == "dead"
     pcall(function()
         local md = p:getModData()
         if type(md) == "table" then
-            md.swmSeatPuppet = nil
+            if not dead then md.swmSeatPuppet = nil end
             md.ST_Ignore = nil
             md.RandomZedsExcluded = nil
             md.bScroungerorIncomprehensiveRolled = nil
@@ -684,6 +717,7 @@ end
 
 function S.tick()
     sweepTick()
+    puppetCorpseSweep()
     if not S.enabled() then
         S.treatAnim, S.treatApplied = nil, nil
         if S.p ~= nil then S.hide("off") end
@@ -909,6 +943,7 @@ Events.OnGameStart.Add(function()
     S.strippedCache = nil
     S.tickNext = nil
     S.sweepUntil = nil
+    S.corpseUntil, S.corpseX, S.corpseY, S.corpseZ = nil, nil, nil, nil
     if S.enabled() then
         local st = store(false)
         local hasIds = false
@@ -930,9 +965,14 @@ Events.OnSave.Add(function() S.hide("save") end)
 
 Events.OnZombieDead.Add(function(z)
     if not S.is(z) then return end
+    local now = (Bridge ~= nil and Bridge.time) or 0
+    pcall(function()
+        S.corpseX, S.corpseY, S.corpseZ = z:getX(), z:getY(), z:getZ()
+        S.corpseUntil = now + 300
+    end)
     S.losses = S.losses + 1
     S.hide("dead")
-    S.retryAt = (Bridge ~= nil and Bridge.time or 0) + S.RETRY_TICKS
+    S.retryAt = now + S.RETRY_TICKS
 end)
 
 Events.OnZombieUpdate.Add(function(z)

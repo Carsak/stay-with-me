@@ -3733,6 +3733,7 @@ function BridgeInventory.giftOption(context, b, player, list, dest)
     if context == nil or list == nil or #list == 0 then return end
     local item = list[1]
     if item == nil then return end
+    if BridgeInventory.annotatedMap(item) then return end
     if dest == nil then
         if b == nil then return end
         pcall(function() dest = b:getInventory() end)

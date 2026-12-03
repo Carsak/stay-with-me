@@ -99,7 +99,9 @@ function BridgeParked.rebuild()
     local list = {}
     pcall(function() list = BridgeItems.decode(text) end)
 
-    local main = ItemContainer.new(BridgeParked.containerType, nil, nil)
+    local body = nil
+    pcall(function() if Bridge ~= nil then body = Bridge.body end end)
+    local main = ItemContainer.new(BridgeParked.containerType, nil, body)
     if main == nil then warn("could not create parked container") return 0 end
     pcall(function() main:setExplored(true) end)
     local cap = nil
@@ -415,6 +417,11 @@ end
 function BridgeParked.calibrate()
     local main = BridgeParked.main
     if main == nil then BridgeParked.loadOffset = 0 return 0 end
+    local parent = nil
+    pcall(function() parent = main:getParent() end)
+    if parent == nil and Bridge ~= nil and Bridge.body ~= nil then
+        pcall(function() main:setParent(Bridge.body) end)
+    end
     local raw = BridgeParked.rawWeight()
     local base = nil
     pcall(function()
