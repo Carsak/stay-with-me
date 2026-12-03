@@ -2715,7 +2715,6 @@ function BridgeMenu.onDepositMenu(playerNum, context, worldobjects, test)
             local cont = homeTargets[1].cont
             local marked = BridgeDeposit.isMarked(cont)
             local mopt = sub:addOption(tr(marked and "UnmarkStorage" or "MarkStorage"), cont, BridgeMenu.onToggleMark)
-            if BridgeTask.active then mopt.notAvailable = true end
         elseif #homeTargets > 1 then
             local mopt = sub:addOption(tr("MarkStorageMenu"))
             local menu = BridgeMenu.submenu(sub)
@@ -2732,7 +2731,6 @@ function BridgeMenu.onDepositMenu(playerNum, context, worldobjects, test)
                 local marked = BridgeDeposit.isMarked(t.cont)
                 local o = menu:addOption(tr(marked and "UnmarkStorage" or "MarkStorage") .. ": " .. label2, t.cont,
                     BridgeMenu.onToggleMark)
-                if BridgeTask.active then o.notAvailable = true end
             end
         end
     end

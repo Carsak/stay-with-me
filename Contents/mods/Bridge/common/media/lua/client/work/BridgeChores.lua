@@ -1018,7 +1018,8 @@ local function watch(body)
         return false
     end
 
-    if r.row == "sit" and BridgeTask.kind == "sit" and BridgeTask.phase == "sit"
+    if r.row == "sit" and BridgeTask.kind == "sit"
+            and (BridgeTask.phase == "sit" or BridgeTask.phase == "floor")
             and (Bridge.time or 0) - (r.startedAt or Bridge.time) >= SIT_DWELL then
         BridgeTask.sitUp = true
     end
@@ -2061,25 +2062,34 @@ local function startIdle(id, body, h, now, force)
             return false, "seated"
         end
         local seats = seatTargets(body, h)
-        if #seats == 0 then return false, "no seat" end
-        local first = 1
-        if force ~= true and #seats > 1 then
-            local firstKey = seats[1].x .. ":" .. seats[1].y .. ":" .. seats[1].z
-            if S.lastSeat == firstKey then first = 2 end
-        end
-        local order = {}
-        order[1] = seats[first]
-        for i = 1, #seats do
-            if i ~= first then order[#order + 1] = seats[i] end
-        end
         local targets = {}
-        for i = 1, #order do
-            local s = order[i]
-            targets[i] = { obj = s.obj, x = s.x, y = s.y, z = s.z, read = true }
+        if #seats > 0 then
+            local first = 1
+            if force ~= true and #seats > 1 then
+                local firstKey = seats[1].x .. ":" .. seats[1].y .. ":" .. seats[1].z
+                if S.lastSeat == firstKey then first = 2 end
+            end
+            local order = {}
+            order[1] = seats[first]
+            for i = 1, #seats do
+                if i ~= first then order[#order + 1] = seats[i] end
+            end
+            for i = 1, #order do
+                local s = order[i]
+                targets[i] = { obj = s.obj, x = s.x, y = s.y, z = s.z, read = true }
+            end
+            log(string.format("sit choose force=%s last=%s first=%d,%d n=%d",
+                tostring(force == true), tostring(S.lastSeat),
+                order[1].x, order[1].y, #order))
+        else
+            local ground = nil
+            if BridgeTask ~= nil and type(BridgeTask.sitGroundSpot) == "function" then
+                pcall(function() ground = BridgeTask.sitGroundSpot(body) end)
+            end
+            if ground == nil then return false, "no seat" end
+            targets[1] = { ground = true, x = ground.x, y = ground.y, z = ground.z }
+            log("sit ground fallback")
         end
-        log(string.format("sit choose force=%s last=%s first=%d,%d n=%d",
-            tostring(force == true), tostring(S.lastSeat),
-            order[1].x, order[1].y, #order))
         local res = nil
         pcall(function()
             res = BridgeTask.start("sit", targets, nil, { chore = force ~= true, choreRow = "sit" })
@@ -2088,7 +2098,7 @@ local function startIdle(id, body, h, now, force)
             startOk("sit")
             S.running = { row = "sit", kind = "sit", idle = true, startedAt = now,
                 manual = force == true,
-                done0 = BridgeTask.doneCount or 0, need = 1, targets = order, changedAt = now, sig = nil,
+                done0 = BridgeTask.doneCount or 0, need = 1, targets = targets, changedAt = now, sig = nil,
                 jobId = BridgeTask.jobId }
             return true, "started"
         end
@@ -2494,6 +2504,13 @@ local function checkToggleStop(now)
     return false
 end
 
+local function seatScanWanted()
+    if BridgeTask ~= nil and BridgeTask.active and BridgeTask.kind == "sit" then return true end
+    if not on("sit") then return false end
+    if nowH() < cooldownUntil("sit") then return false end
+    return true
+end
+
 function BridgeChores.tick(body)
     if Bridge == nil or BridgeData == nil or Bridge.store == nil or body == nil then return end
     if S.resumeHomeAt ~= nil and Bridge.mode == "follow" then
@@ -2600,20 +2617,20 @@ function BridgeChores.tick(body)
                     or (S.running ~= nil and S.running.idle == true)) then
                 scanStep(body)
             end
-            seatScanStep(h)
+            if seatScanWanted() then seatScanStep(h) end
             return
         end
     end
     if BridgeTask.active == true or BridgeTask.pendingStart ~= nil then
         if BridgeTask.active == true and BridgeTask.kind == "sit" then scanStep(body) end
-        seatScanStep(h)
+        if seatScanWanted() then seatScanStep(h) end
         return
     end
     if not eligible(body) then return end
 
     if stairSettle(body) then return end
 
-    seatScanStep(h)
+    if seatScanWanted() then seatScanStep(h) end
 
     if not insideHome(body, 3) then
         returnToAnchor(body)
@@ -2778,6 +2795,19 @@ local function computeStatus(id, out)
             if select(1, BridgeTask.smokeFireSource(body)) == nil
                     and not fetchHas("lighter") then
                 return no(tr("ChoreNoLighter"))
+            end
+        elseif id == "sit" then
+            local seats = 0
+            if body ~= nil then
+                local list = seatTargets(body, h)
+                seats = #list
+            end
+            if seats <= 0 then
+                local ground = nil
+                if body ~= nil and BridgeTask ~= nil and type(BridgeTask.sitGroundSpot) == "function" then
+                    pcall(function() ground = BridgeTask.sitGroundSpot(body) end)
+                end
+                if ground == nil then return no(tr("ChoreNone")) end
             end
         end
         if nowHrs < retryUntil(id) then

@@ -137,6 +137,18 @@ end
 
 function BridgeTask.lootFilter(item, kind)
     if item == nil or BridgeData == nil then return false end
+    local isMap = false
+    pcall(function() isMap = item:IsMap() == true end)
+    if isMap then
+        local stash = nil
+        pcall(function() stash = item:getStashMap() end)
+        if type(stash) == "string" and stash ~= "" then
+            if Bridge ~= nil and Bridge.verbose then
+                lootTrace("map|" .. tostring(item:getType()), "loot skip annotated map")
+            end
+            return true
+        end
+    end
     local rec = Bridge ~= nil and Bridge.store or nil
     local maxW = BridgeData.lootMaxWeight(rec)
     local w = BridgeTask.lootWeight(item)

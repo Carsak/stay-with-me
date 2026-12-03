@@ -1074,6 +1074,10 @@ function BridgeFetch.pullItem(item, label, opts)
     local red = BridgeData.owner()
     if label == "ammo" then BridgeFetch.invalidateAmmoCache() end
     if item == nil then return "absent" end
+    if BridgeInventory ~= nil and type(BridgeInventory.annotatedMap) == "function"
+            and BridgeInventory.annotatedMap(item) then
+        return "absent"
+    end
     if b == nil or red == nil then return "unavailable" end
     local dest = nil
     pcall(function() dest = BridgeInventory.overflowDest(b, red, item, nil) end)
@@ -1112,8 +1116,8 @@ function BridgeFetch.pullItem(item, label, opts)
     pcall(function() if Bridge.saveOutfit ~= nil then Bridge.saveOutfit() end end)
     noteMove()
     log("took " .. tostring(label) .. " (" .. tostring(itemType(item)) .. ") from a home container")
-    if BridgeHomeCache ~= nil and type(BridgeHomeCache.invalidate) == "function" then
-        BridgeHomeCache.invalidate("pull")
+    if BridgeHomeCache ~= nil and type(BridgeHomeCache.dropItem) == "function" then
+        BridgeHomeCache.dropItem(item)
     end
     return "moved"
 end

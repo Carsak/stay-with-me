@@ -116,6 +116,14 @@ local function sitSquareFree(sq)
     return ok
 end
 
+function BridgeTask.sitGroundSpot(body)
+    if body == nil then return nil end
+    local sq = nil
+    pcall(function() sq = body:getCurrentSquare() end)
+    if sq == nil or not sitSquareFree(sq) then return nil end
+    return { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
+end
+
 local function sitWalkable(walkSq, seatSq)
     if walkSq == nil or seatSq == nil then return false end
     local ok = false
@@ -554,6 +562,16 @@ local function bedStandOk(sq, bedSq)
     local ddy = math.abs(sq:getY() - bedSq:getY())
     if ddx + ddy ~= 1 then return false end
 
+    local standBed = bedObjectAt(sq)
+    if standBed ~= nil and sitIsRealBed(standBed) then
+        local floorBed = false
+        pcall(function()
+            local sp = standBed:getSprite()
+            if sp ~= nil then floorBed = isFloorBedSprite(sp:getName()) end
+        end)
+        if not floorBed then return false end
+    end
+
     local window = nil
     pcall(function() window = sq:getWindow() end)
     if window ~= nil then return false end
@@ -605,7 +623,12 @@ function BridgeTask.bedPlan(body, obj, together)
         local info = bedInfo(part)
         if info ~= nil and not seen[info.key] then
             seen[info.key] = true
-            local skip = redSq ~= nil and info.x == redSq:getX() and info.y == redSq:getY()
+            local skip = redSq ~= nil and (
+                (info.x == redSq:getX() and info.y == redSq:getY())
+                or (info.stepX ~= nil and info.stepY ~= nil
+                    and (info.x + info.stepX) == redSq:getX()
+                    and (info.y + info.stepY) == redSq:getY())
+            )
             local spot = nil
             if not skip then
             pcall(function() spot = U.freeAdjacent(body, { x = info.x, y = info.y, z = info.z }, bedStandOk) end)
@@ -626,7 +649,8 @@ function BridgeTask.bedPlan(body, obj, together)
                 local pdist = sitDist(px, py, info.lieX, info.lieY)
                 local rdist = sitDist(rx, ry, spot.x + 0.5, spot.y + 0.5)
                 local left = (info.stepX + info.stepY) < 0
-                local cand = { obj = info.obj, key = info.key, z = info.z, facing = info.facing,
+                local cand = { obj = info.obj, key = info.key, x = info.x, y = info.y, z = info.z,
+                    stepX = info.stepX, stepY = info.stepY, facing = info.facing,
                     dir = info.facing, side = "Front", floor = info.floor == true,
                     seating = info.seating == true,
                     lieX = info.lieX, lieY = info.lieY, faceX = info.faceX, faceY = info.faceY,
@@ -635,10 +659,11 @@ function BridgeTask.bedPlan(body, obj, together)
                     sx = spot.x, sy = spot.y, walkX = spot.x + 0.5, walkY = spot.y + 0.5,
                     entry = left and "LayDownLeft" or "LayDownRight",
                     pdist = pdist, rdist = rdist }
+                local deadband = together and 0.05 or 0.6
                 local take = false
                 if best == nil then
                     take = true
-                elseif math.abs(cand.pdist - best.pdist) > 0.6 then
+                elseif math.abs(cand.pdist - best.pdist) > deadband then
                     take = cand.pdist > best.pdist
                 else
                     take = cand.rdist < best.rdist
@@ -665,14 +690,18 @@ function BridgeTask.bedPlan(body, obj, together)
             end)
             local spot = U.freeAdjacent(body, { x = sq:getX(), y = sq:getY(), z = z }, bedStandOk)
             if spot ~= nil then
-                local cx, cy = sq:getX() + 0.5, sq:getY() + 0.5
-                local lieX, lieY, faceX, faceY, facing = cx, cy, cx, cy + 5, "S"
+                local hx, hy = sq:getX(), sq:getY()
+                local cx, cy = hx + 0.5, hy + 0.5
+                local lieX, lieY, faceX, faceY, facing, stepX, stepY = cx, cy, cx, cy + 5, "S", 0, 1
                 if info ~= nil then
+                    hx, hy = info.x, info.y
                     lieX, lieY = info.lieX, info.lieY
                     faceX, faceY = info.faceX, info.faceY
                     facing = info.facing
+                    stepX, stepY = info.stepX, info.stepY
                 end
-                best = { obj = bed, key = sq:getX() .. "," .. sq:getY() .. "," .. z, z = z,
+                best = { obj = bed, key = hx .. "," .. hy .. "," .. z, x = hx, y = hy, z = z,
+                    stepX = stepX, stepY = stepY,
                     facing = facing, dir = facing, side = "Front", floor = floor,
                     lieX = lieX, lieY = lieY, faceX = faceX, faceY = faceY, seatX = lieX, seatY = lieY,
                     standX = spot.x + 0.5, standY = spot.y + 0.5,
@@ -958,7 +987,7 @@ local function sitClear(body, plan)
         pcall(function()
             if tostring(body:getActionStateName()) == "bumped" then body:setVariable("BumpAnimFinished", true) end
             local b = tostring(body:getBumpType())
-            if b == "SitChair" or b == "SitChairDown" or b == "SitChairUp" or b == "SitChairRead" or b == "SitChairSleep" then body:setBumpType("") end
+            if b == "SitChair" or b == "SitChairDown" or b == "SitChairUp" or b == "SitChairRead" or b == "SitChairSleep" or b == "Sit" then body:setBumpType("") end
         end)
         if plan ~= nil and plan.sx ~= nil and plan.obj ~= nil then
             pcall(function()
@@ -996,6 +1025,25 @@ local function sitClear(body, plan)
     if BridgeMove ~= nil then pcall(BridgeMove.sendSit, nil) end
 end
 
+local function sitApplyGround(body, plan)
+    pcall(function() BridgeMove.stopPath(body) end)
+    if BridgeMove ~= nil then BridgeMove.moving = false end
+    clearPoseHands(body)
+    pcall(function()
+        body:setX(plan.seatX) body:setY(plan.seatY)
+        body:setLastX(plan.seatX) body:setLastY(plan.seatY)
+        body:setZ(plan.z)
+    end)
+    pcall(function() body:setIsResting(true) end)
+    pcall(function() body:setCollidable(false) end)
+    pcall(function() body:setVariable("BumpAnimFinished", false) end)
+    pcall(function() body:setBumpType("") end)
+    pcall(function() body:setBumpType("Sit") end)
+    Bridge.pose = { anim = "Sit", seat = true }
+    pcall(function() BridgeMove.sendSit("floor") end)
+    return true
+end
+
 function BridgeTask.isSitting(body)
     body = body or Bridge.body
     if body == nil then return false end
@@ -1009,7 +1057,8 @@ end
 function BridgeTask.isSeated(body)
     body = body or Bridge.body
     if body == nil then return false end
-    if BridgeTask.active and ((BridgeTask.kind == "sit" and BridgeTask.phase == "sit")
+    if BridgeTask.active and ((BridgeTask.kind == "sit"
+                and (BridgeTask.phase == "sit" or BridgeTask.phase == "floor"))
             or (BridgeTask.kind == "read" and BridgeTask.readPosture == "chair"
                 and BridgeTask.readPhase == "read")) then return true end
     if BridgeMove ~= nil and BridgeMove.seat ~= nil and BridgeMove.seat.phase == "sit" then return true end
@@ -1127,7 +1176,24 @@ local function beginSitTarget(body, target)
     end
     BridgeTask.seatTrace = true
     local plan = nil
-    if target.together then
+    if target.ground == true then
+        local sq = nil
+        pcall(function() sq = getCell():getGridSquare(target.x, target.y, target.z) end)
+        if sq == nil then
+            BridgeTask.seatTrace = nil
+            BridgeTask.info = "sit: no ground square"
+            BridgeTask.sitPlan = nil
+            BridgeTask.phase = nil
+            BridgeTask.sitUp = nil
+            BridgeTask.sitSeatNoted = nil
+            return BridgeTask.dropTarget(nil, #BridgeTask.queue > 0)
+        end
+        plan = { ground = true, x = sq:getX(), y = sq:getY(), z = sq:getZ(),
+            sx = sq:getX(), sy = sq:getY(), seatX = sq:getX() + 0.5, seatY = sq:getY() + 0.5,
+            standX = sq:getX() + 0.5, standY = sq:getY() + 0.5,
+            walkX = sq:getX() + 0.5, walkY = sq:getY() + 0.5,
+            side = "Front" }
+    elseif target.together then
         local info = BridgeTask.seatTogetherInfo(body, obj)
         plan = info ~= nil and info.plan or nil
     else
@@ -1196,7 +1262,8 @@ local function beginSitTarget(body, target)
         BridgeMove.blendOverride = BridgeMove.walkBlend or 1.0
     end
     pcall(function()
-        local sq = plan.obj:getSquare()
+        local sq = nil
+        if plan.obj ~= nil then sq = plan.obj:getSquare() end
         U.log(string.format("sit: seat %s at %s, stand %.2f,%.2f facing %s (engine %s)",
             tostring(sq and (sq:getX() .. "," .. sq:getY()) or "?"), tostring(plan.obj),
             plan.standX, plan.standY, tostring(plan.dir), tostring(plan.engDir)))
@@ -1325,6 +1392,14 @@ function BridgeTask.kinds.sit.update(body)
             pcall(function() BridgeMove.stopPath(body) end)
             if BridgeMove ~= nil then BridgeMove.moving = false end
             Bridge.target = nil
+            if plan.ground then
+                BridgeTask.phase = "floor"
+                BridgeTask.since = Bridge.time
+                BridgeTask.sitAnimSeen = false
+                sitApplyGround(body, plan)
+                Bridge.speak("Sit")
+                return true
+            end
             BridgeTask.phase = "down"
             BridgeTask.since = Bridge.time
             BridgeTask.sitAnimSeen = false
@@ -1494,6 +1569,31 @@ function BridgeTask.kinds.sit.update(body)
         end
         BridgeTask.info = BridgeTask.sitRead and "sitting (reading)" or "sitting"
         return true
+    end
+
+    if phase == "floor" then
+        local anim = "Sit"
+        pcall(function() if tostring(body:getBumpType()) ~= anim then body:setBumpType(anim) end end)
+        rearmPoseBump(body, anim, "sitRearmAt")
+        Bridge.pose = { anim = anim, seat = true }
+        if BridgeTask.sitUp then
+            BridgeTask.sitUp = nil
+            BridgeTask.phase = "floorUp"
+            BridgeTask.since = Bridge.time
+            pcall(function() body:setVariable("BumpAnimFinished", false) end)
+            pcall(function() body:setBumpType("") end)
+            Bridge.pose = nil
+            pcall(function() BridgeMove.sendSit(nil) end)
+            Bridge.speak("StandUp")
+            return true
+        end
+        BridgeTask.info = "sitting on the ground"
+        return true
+    end
+
+    if phase == "floorUp" then
+        sitClear(body, plan)
+        return BridgeTask.finish()
     end
 
     if phase == "up" then

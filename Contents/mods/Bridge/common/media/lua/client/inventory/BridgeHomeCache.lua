@@ -8,6 +8,7 @@ local HOME_TTL = 120
 local builtAt, builtSeq, builtKey = nil, nil, nil
 local builtPerFloor, builtTotal = 0, 0
 local list, entries, byCont = nil, nil, nil
+local itemsDirty = false
 local builds, lastReason = 0, nil
 
 local function log(text)
@@ -154,6 +155,7 @@ local function buildItems()
         end
     end
     entries, byCont = e, bc
+    itemsDirty = false
 end
 
 local function fresh(key)
@@ -181,7 +183,7 @@ local function ensureBuild(perFloorCap, totalCap, force)
     local stale = force == true or not fresh(key)
     if stale then
         list = buildList(h, floors, pf, tc)
-        buildItems()
+        itemsDirty = true
         builtAt, builtSeq, builtKey = now(), seq(), key
         builtPerFloor, builtTotal = pf, tc
         builds = builds + 1
@@ -189,18 +191,19 @@ local function ensureBuild(perFloorCap, totalCap, force)
     end
     if pf > builtPerFloor or tc > builtTotal then
         list = buildList(h, floors, pf, tc)
-        buildItems()
+        itemsDirty = true
         builtAt, builtSeq = now(), seq()
         builtPerFloor, builtTotal = pf, tc
         builds = builds + 1
         return true
     end
-    if entries == nil then buildItems() end
+    if entries == nil then itemsDirty = true end
     return false
 end
 
 function C.invalidate(reason)
     list, entries, byCont = nil, nil, nil
+    itemsDirty = true
     builtAt, builtSeq, builtKey = nil, nil, nil
     builtPerFloor, builtTotal = 0, 0
     lastReason = tostring(reason or "invalidate")
@@ -218,6 +221,8 @@ end
 
 function C.items(force, perFloorCap, totalCap)
     ensureBuild(perFloorCap, totalCap, force == true)
+    if list == nil then return nil, nil end
+    if itemsDirty or entries == nil then buildItems() end
     if entries == nil then return nil, nil end
     return entries, byCont
 end
@@ -237,6 +242,16 @@ function C.dropEntry(rec)
                 table.remove(bucket, i)
                 break
             end
+        end
+    end
+end
+
+function C.dropItem(item)
+    if entries == nil or item == nil then return end
+    for i = #entries, 1, -1 do
+        if entries[i].item == item then
+            C.dropEntry(entries[i])
+            return
         end
     end
 end

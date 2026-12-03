@@ -135,6 +135,14 @@ end
 function BridgeItems.record(item, deep)
     local rec = { t = item:getFullType() }
 
+    local okMap, isMap = pcall(item.IsMap, item)
+    if okMap and isMap == true then
+        local okId, mapId = pcall(item.getMapID, item)
+        if okId and type(mapId) == "string" and mapId ~= "" then rec.mapId = mapId end
+        local okStash, stash = pcall(item.getStashMap, item)
+        if okStash and type(stash) == "string" and stash ~= "" then rec.stash = stash end
+    end
+
     local okCond, cond = pcall(item.getCondition, item)
     local maxCond = nil
     local okMaxCond, maxVal = pcall(item.getConditionMax, item)
@@ -467,6 +475,8 @@ end
 
 
 function BridgeItems.apply(item, rec)
+    if rec.mapId ~= nil and item.setMapID ~= nil then pcall(item.setMapID, item, rec.mapId) end
+    if rec.stash ~= nil and item.setStashMap ~= nil then pcall(item.setStashMap, item, rec.stash) end
     local efzTree = nil
     if type(rec.ew) == "string" and BridgeGunRules ~= nil and type(BridgeGunRules.efzParseTree) == "function" then
         local okTree, tree = pcall(BridgeGunRules.efzParseTree, rec.ew)
@@ -623,6 +633,10 @@ end
 
 
 function BridgeItems.make(container, rec)
+    if type(rec.stash) == "string" and rec.stash ~= "" then
+        warnOnce("map:" .. tostring(rec.t), "annotated map blocked from her inventory")
+        return nil
+    end
     local item, ws = nil, rec.ws if (type(ws) ~= "string" or ws == "") and type(rec.t) == "string" and string.find(rec.t, "_", 1, true) ~= nil then try(function() if getScriptManager():FindItem(rec.t) == nil then local s = string.match(rec.t, "^[^.]+%.(.+)$") if s ~= nil and getSprite(s) ~= nil then ws = s end end end) end if type(ws) == "string" and ws ~= "" then try(function() local it = instanceItem("Moveables." .. ws) if it ~= nil then item = container:AddItem(it) end end) end if item == nil then item = container:AddItem(rec.t) end
     if item == nil then return nil end
     BridgeItems.apply(item, rec)
@@ -660,10 +674,11 @@ local NUM = { h = true, p = true, c = true, u = true, a = true, la = true, r = t
               mi = true, pg = true, q = true, fp = true }
 local BOOL = { w = true, ck = true, bu = true, f = true, cl = true, ch = true, fe = true, as = true, cn = true }
 
-local TEXT = { n = true, lk = true, ga = true, gt = true, gp = true, ew = true, ws = true }
+local TEXT = { n = true, lk = true, ga = true, gt = true, gp = true, ew = true, ws = true, mapId = true, stash = true }
 local PACKED = { md = true, cp = true }
 local ORDER = { "t", "w", "h", "p", "c", "hc", "sh", "u", "a", "la", "fp", "r", "g", "b", "tc", "bt", "hue", "dec", "ho", "pa", "bl", "di", "k", "f", "ck", "bu",
-                "am", "cl", "ch", "fl", "fa", "fe", "wp", "as", "ga", "gt", "gp", "mi", "n", "cn", "pg", "lk", "md", "cp", "ew", "ws" }
+                "am", "cl", "ch", "fl", "fa", "fe", "wp", "as", "ga", "gt", "gp", "mi", "n", "cn", "pg", "lk", "md", "cp", "ew", "ws",
+                "mapId", "stash" }
 local FLOAT = { r = "%.4f", g = "%.4f", b = "%.4f", hue = "%.4f", u = "%.4f", a = "%.4f", la = "%.3f", fa = "%.3f", sh = "%.3f", fp = "%.4f" }
 BridgeItems.MAX_LENGTH = 60000
 BridgeItems.BLOCK_RATIO = 0.92

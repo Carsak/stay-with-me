@@ -451,7 +451,7 @@ function BridgeDeposit.explain(body)
             end
         end)
     end
-    local all, candidates = {}, {}
+    local all, candidates, storableOf = {}, {}, {}
     for i = 1, #invs do
         local items = nil
         pcall(function() items = invs[i]:getItems() end)
@@ -461,7 +461,9 @@ function BridgeDeposit.explain(body)
                 if item ~= nil and not seen[item] then
                     seen[item] = true
                     all[#all + 1] = item
-                    if BridgeDeposit.storable(item, body, home) then candidates[#candidates + 1] = item end
+                    local okStore = BridgeDeposit.storable(item, body, home)
+                    storableOf[item] = okStore
+                    if okStore then candidates[#candidates + 1] = item end
                 end
             end
         end
@@ -470,7 +472,7 @@ function BridgeDeposit.explain(body)
     for i = 1, #all do
         local item = all[i]
         local reason = nil
-        if BridgeDeposit.storable(item, body, home) then
+        if storableOf[item] then
             reason = keep[item] and "reserved" or "storable"
         else
             reason = reasonFor(item, body, home, keep)
@@ -834,10 +836,17 @@ function BridgeDeposit.sendStoreRefs()
     end
 end
 
+local markedCacheRefs, markedCacheAt, markedCacheOut = nil, nil, nil
+local MARKED_CACHE_TTL = 30
+
 function BridgeDeposit.markedTargets(prune)
     local list, kept = {}, {}
     local rec = store()
     local refs = type(rec) == "table" and type(rec.storeRefs) == "table" and rec.storeRefs or {}
+    if prune == false and markedCacheRefs == refs and markedCacheOut ~= nil
+            and (Bridge.time or 0) - (markedCacheAt or 0) < MARKED_CACHE_TTL then
+        return markedCacheOut
+    end
     for i = 1, #refs do
         local t = BridgeDeposit.resolveStoredRef(refs[i])
         if t ~= nil then
@@ -852,6 +861,9 @@ function BridgeDeposit.markedTargets(prune)
         log(string.format("marked prune removed=%d total=%d", pruned, #kept))
     end
     log(string.format("marked resolve total=%d valid=%d pruned=%d", #refs, #list, pruned))
+    if prune == false then
+        markedCacheRefs, markedCacheAt, markedCacheOut = refs, Bridge.time or 0, list
+    end
     return list
 end
 
@@ -1173,6 +1185,7 @@ function BridgeDeposit.clear()
     BridgeDeposit.catCache = {}
     BridgeDeposit.catTypeCache = {}
     wornSetBody, wornSetValue, wornSetAt = nil, nil, nil
+    markedCacheRefs, markedCacheAt, markedCacheOut = nil, nil, nil
     if BridgeTask ~= nil and type(BridgeTask.lootAbortAct) == "function" then pcall(BridgeTask.lootAbortAct) end
     if BridgeMove ~= nil then BridgeMove.holdDoors = false end
     saveOutfit()
