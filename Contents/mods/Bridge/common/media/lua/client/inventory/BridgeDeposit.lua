@@ -68,10 +68,14 @@ local function itemId(item)
 end
 
 local function itemWeight(item)
-    if BridgeTask ~= nil and type(BridgeTask.lootWeight) == "function" then return BridgeTask.lootWeight(item) end
-    local w = 0
-    pcall(function() w = item:getUnequippedWeight() or 0 end)
-    return tonumber(w) or 0
+    local w = nil
+    pcall(function() w = item:getUnequippedWeight() end)
+    if type(w) ~= "number" or w < 0 then
+        w = nil
+        pcall(function() w = item:getActualWeight() end)
+    end
+    if type(w) ~= "number" or w < 0 then w = 0 end
+    return w
 end
 
 local function isContainerItem(item)
@@ -1375,10 +1379,7 @@ local function buildPlan(job, body)
                     end
                     remain[key] = left
                 end
-                local w = 0
-                if BridgeTask ~= nil and type(BridgeTask.actualWeight) == "function" then
-                    w = BridgeTask.actualWeight(item)
-                end
+                local w = itemWeight(item)
                 if left == math.huge or left - w >= -0.001 then
                     local g = groups[key]
                     if g == nil then
@@ -1487,7 +1488,7 @@ local function depositTake(body, item, target, available, home, job, actor)
         remaining = BridgeTask.remainingCapacity(dest, chr)
         cap = BridgeTask.batchLimit(item, remaining)
         budget = BridgeTask.batchWeight(item)
-        actual = BridgeTask.actualWeight(item)
+        actual = itemWeight(item)
     end
     local full = jobFull(job, item)
     for i = 1, #(available or {}) do
@@ -1500,7 +1501,7 @@ local function depositTake(body, item, target, available, home, job, actor)
             if #group >= cap then break end
             if weightMode and BridgeTask ~= nil then
                 local bw = BridgeTask.batchWeight(it)
-                local aw = BridgeTask.actualWeight(it)
+                local aw = itemWeight(it)
                 if budget + bw > BridgeTask.TRANSFER_WEIGHT_BUDGET + 1e-9 then break end
                 if remaining ~= math.huge and actual + aw > remaining + 1e-9 then break end
                 budget = budget + bw
@@ -1512,10 +1513,7 @@ local function depositTake(body, item, target, available, home, job, actor)
     local t = depositTime(group)
     local tw = 0
     for i = 1, #group do
-        local iw = 0
-        pcall(function() iw = group[i]:getActualWeight() or 0 end)
-        if iw > 3 then iw = 3 end
-        tw = tw + iw
+        tw = tw + itemWeight(group[i])
     end
     local ok = false
     pcall(function()

@@ -1,7 +1,7 @@
-
-if not isServer() then return end
+if isClient() then return end
 
 local function register()
+    if not isServer() then return end
     if BridgeServer == nil or BridgeServer.Commands == nil then return end
     if BridgeAnimals == nil then return end
     if BridgeServer.Commands.animalHit ~= nil then return end
@@ -39,10 +39,13 @@ Events.OnGameStart.Add(register)
 Events.OnServerStarted.Add(register)
 
 local NPC_CALM_RADIUS = 10
-local NPC_CALM_TICK = 20
+local NPC_CALM_TICK = 10
+local FLEE_TILES = 6
+local COOLDOWN_MS = 2000
 local calmTick = 0
-local stressBase = setmetatable({}, { __mode = "k" })
-local npcNear = setmetatable({}, { __mode = "k" })
+local nextFleeAt = setmetatable({}, { __mode = "k" })
+local mountsModule = nil
+local mountsTried = false
 
 local function noFear()
     local mod = rawget(_G, "BridgeAnimalsNoFear")
@@ -50,73 +53,31 @@ local function noFear()
     return mod
 end
 
-local function calmLog(text)
-    if BridgeLog ~= nil and type(BridgeLog.on) == "function" and BridgeLog.on() then
-        print("[BridgeAnimalsNoFear] " .. tostring(text))
+local function ridden(a)
+    if not mountsTried then
+        mountsTried = true
+        local ok, m = pcall(require, "HorseMod/Mounts")
+        if ok and type(m) == "table" and type(m.hasRider) == "function" then mountsModule = m end
     end
+    if mountsModule == nil then return false end
+    local ok, yes = pcall(mountsModule.hasRider, a)
+    return ok and yes == true
 end
 
-local function addAnimals(out, seen, list)
-    if list == nil then return end
-    local size = 0
-    pcall(function() size = list:size() end)
-    if size > 0 then
-        for i = 0, size - 1 do
-            local a = nil
-            pcall(function() a = list:get(i) end)
-            if a ~= nil and not seen[a] then
-                seen[a] = true
-                out[#out + 1] = a
-            end
-        end
-        return
-    end
-    if type(list.iterator) == "function" then
-        pcall(function()
-            local it = list:iterator()
-            while it:hasNext() do
-                local a = it:next()
-                if a ~= nil and not seen[a] then
-                    seen[a] = true
-                    out[#out + 1] = a
-                end
-            end
-        end)
-    end
+local function eligible(a)
+    local dead, hook, veh = false, false, false
+    pcall(function() dead = a:isDead() == true end)
+    if dead then return false end
+    pcall(function() hook = a:isOnHook() == true end)
+    if hook then return false end
+    pcall(function() veh = a:getVehicle() ~= nil end)
+    if veh then return false end
+    if ridden(a) then return false end
+    return true
 end
 
-local function eachAnimal(fn)
-    local out, seen = {}, {}
-    pcall(function()
-        local cell = getCell()
-        if cell ~= nil then addAnimals(out, seen, cell:getAnimals()) end
-    end)
-    pcall(function()
-        if DesignationZoneAnimal == nil or DesignationZoneAnimal.getAllZones == nil then return end
-        local zones = DesignationZoneAnimal.getAllZones()
-        local size = 0
-        pcall(function() size = zones:size() end)
-        for i = 0, size - 1 do
-            local zone = nil
-            pcall(function() zone = zones:get(i) end)
-            if zone ~= nil then
-                local list = nil
-                pcall(function()
-                    if zone.getAnimalsConnected ~= nil then
-                        list = zone:getAnimalsConnected()
-                    elseif zone.getAnimals ~= nil then
-                        list = zone:getAnimals()
-                    end
-                end)
-                addAnimals(out, seen, list)
-            end
-        end
-    end)
-    for i = 1, #out do fn(out[i]) end
-end
-
-local function countThreats(a, mod)
-    local npc, real = 0, 0
+local function nearestReal(a, mod)
+    local nearest, nearestD2 = nil, nil
     local ax, ay, az = a:getX(), a:getY(), a:getZ()
     local r2 = NPC_CALM_RADIUS * NPC_CALM_RADIUS
     pcall(function()
@@ -128,96 +89,51 @@ local function countThreats(a, mod)
         if list == nil then return end
         for i = 0, list:size() - 1 do
             local z = list:get(i)
-            if z ~= nil and not z:isDead() then
+            if z ~= nil and not z:isDead() and not mod.isCompanionZombie(z) then
                 local dx, dy = z:getX() - ax, z:getY() - ay
                 if math.abs(z:getZ() - az) < 1 and dx * dx + dy * dy <= r2 then
-                    if mod.isCompanionZombie(z) then
-                        npc = npc + 1
-                    else
-                        real = real + 1
+                    local d2 = dx * dx + dy * dy
+                    if nearestD2 == nil or d2 < nearestD2 then
+                        nearest, nearestD2 = z, d2
                     end
                 end
             end
         end
     end)
-    return real, npc
+    if nearest == nil then return nil, nil end
+    return nearest, math.sqrt(nearestD2)
 end
 
-local function clearCompanionAlert(a, mod)
-    local cleared = false
-    local alerted = false
-    pcall(function()
-        if mod.isCompanionZombie(a.spottedChr) then
-            a.spottedChr = nil
-            cleared = true
-        end
-    end)
-    pcall(function()
-        if mod.isCompanionZombie(a.alertedChr) then
-            a.alertedChr = nil
-            alerted = true
-            cleared = true
-        end
-    end)
-    pcall(function()
-        if mod.isCompanionZombie(a.atkTarget) then
-            a.atkTarget = nil
-            cleared = true
-        end
-    end)
-    if alerted then pcall(function() a:setIsAlerted(false) end) end
-    return cleared
-end
-
-local function baselineOnly(a)
-    local cur = nil
-    pcall(function() cur = a:getStress() end)
-    if type(cur) == "number" then stressBase[a] = cur end
-end
-
-local function rollbackStress(a)
-    local cur = nil
-    pcall(function() cur = a:getStress() end)
-    if type(cur) ~= "number" then return false end
-    local prev = stressBase[a]
-    if prev == nil then
-        stressBase[a] = cur
-        return false
+local function react(a, z, dist, now)
+    local stress = 0
+    pcall(function() stress = a:getStress() end)
+    if type(stress) == "number" then
+        pcall(function() a:setDebugStress(math.min(100, stress + 7.0e-5 * NPC_CALM_TICK / (14 - dist))) end)
     end
-    if cur > prev then
-        local ok = false
-        pcall(function()
-            a:setDebugStress(prev)
-            ok = true
-        end)
-        if not ok then pcall(function() a:changeStress(-(cur - prev)) end) end
-        stressBase[a] = prev
-        return true
-    end
-    stressBase[a] = cur
-    return false
+    if dist > FLEE_TILES then return end
+    local moving, attacking = false, false
+    pcall(function() moving = a:isAnimalMoving() == true end)
+    pcall(function() attacking = a:isAnimalAttacking() == true end)
+    if moving or attacking then return end
+    local at = nextFleeAt[a]
+    if at ~= nil and now < at then return end
+    nextFleeAt[a] = now + COOLDOWN_MS
+    pcall(function() a:getBehavior():forceFleeFromChr(z) end)
 end
 
 local function npcCalmTick(force)
     local mod = noFear()
     if mod == nil then return end
+    if BridgeAnimals == nil or type(BridgeAnimals.eachAnimal) ~= "function" then return end
     if force ~= true then
         calmTick = calmTick + 1
         if calmTick % NPC_CALM_TICK ~= 0 then return end
     end
-    eachAnimal(function(a)
-        if mod.isProtectedAnimal(a) then
-            local real, npc = countThreats(a, mod)
-            if npc > 0 then clearCompanionAlert(a, mod) end
-            if real == 0 and npc > 0 then
-                if rollbackStress(a) and npcNear[a] ~= true then
-                    npcNear[a] = true
-                    calmLog("companion near: alert cleared and stress rolled back")
-                end
-            else
-                npcNear[a] = nil
-                baselineOnly(a)
-            end
+    local now = getTimestampMs()
+    BridgeAnimals.eachAnimal(function(a)
+        if mod.isProtectedAnimal(a) and eligible(a) then
+            local z, dist = nearestReal(a, mod)
+            if z ~= nil then pcall(react, a, z, dist, now) end
         end
     end)
 end
