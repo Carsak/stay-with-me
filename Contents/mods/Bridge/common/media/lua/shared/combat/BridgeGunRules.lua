@@ -3035,17 +3035,24 @@ end
 
 
 function BridgeGunRules.hasReloadSource(body, desc, items)
-    if body == nil or type(desc) ~= "table" then return false end
-    if desc.hasMagazineProfile ~= true then BridgeGunRules.refreshMagazineProfile(desc) end
-    if desc.magazineType ~= nil then
-        return BridgeGunRules.findLoadedMagazine(body, desc, items) ~= nil
+    local canCheckReloadSource = body ~= nil and type(desc) == "table"
+    if not canCheckReloadSource then
+        return false
     end
-    if desc.hasClipProfile == true then
-        items = items or BridgeGunRules.itemsOf(body)
-        if BridgeGunRules.findLoadedMagazine(body, desc, items) ~= nil then return true end
+
+    -- The lookup refreshes the weapon's magazine profile before we check magazineType.
+    local loadedMagazine = BridgeGunRules.findLoadedMagazine(body, desc, items)
+    if loadedMagazine ~= nil then
+        return true
     end
-    local _, total = BridgeGunRules.findLooseRounds(body, desc, 1, items)
-    return total > 0
+
+    local requiresDetachableMagazine = desc.magazineType ~= nil
+    if requiresDetachableMagazine then
+        return false
+    end
+
+    local _, looseRoundCount = BridgeGunRules.findLooseRounds(body, desc, 1, items)
+    return looseRoundCount > 0
 end
 
 
